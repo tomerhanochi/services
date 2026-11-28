@@ -3,7 +3,7 @@ use crate::{
     state::{AppState, Ports},
 };
 use authn_oidc_axum::prelude::{
-    OidcHttp, callback as oidc_callback, login as oidc_login, logout as oidc_logout,
+    callback as oidc_callback, login as oidc_login, logout as oidc_logout,
 };
 use axum::{
     Router,
@@ -17,9 +17,8 @@ use file_server_views::prelude::Asset;
 use file_server_views::prelude::Route;
 use tower_http::compression::CompressionLayer;
 
-pub fn router<P: Ports>(state: AppState<P>, oidc: OidcHttp) -> Router {
-    let origin = state.public_origin.clone();
-    let mut router = hotpath::axum!(
+pub fn routes<P: Ports>() -> Router<AppState<P>> {
+    hotpath::axum!(
         Router::new()
             .route(Route::Home.path(), get(files::home::<P>))
             .route(Route::BrowseMount.path(), get(files::browse::<P>))
@@ -44,19 +43,19 @@ pub fn router<P: Ports>(state: AppState<P>, oidc: OidcHttp) -> Router {
             )
             .route(Route::Login.path(), get(auth::login::<P>))
             .route(Route::Logout.path(), post(auth::logout::<P>))
+            .route(Route::OidcLogin.path(), get(oidc_login))
+            .route(Route::OidcCallback.path(), get(oidc_callback))
+            .route(Route::OidcLogout.path(), post(oidc_logout))
             .route(Route::Health.path(), get(|| async { "ok" }))
             .route(Asset::Css.url(), get(css::<P>))
             .route(Asset::Favicon.url(), get(favicon))
-            .with_state(state)
-    );
-    let oidc_routes = Router::new()
-        .route(Route::OidcLogin.path(), get(oidc_login))
-        .route(Route::OidcCallback.path(), get(oidc_callback))
-        .route(Route::OidcLogout.path(), post(oidc_logout))
-        .with_state(oidc);
-    router = router.merge(oidc_routes);
+    )
+}
+pub fn router<P: Ports>(state: AppState<P>) -> Router {
+    let origin = state.public_origin.clone();
     hotpath::axum!(
-        router
+        routes()
+            .with_state(state)
             .layer(from_fn_with_state(origin, security::same_origin))
             .layer(from_fn(security::security_headers))
             .layer(CompressionLayer::new())

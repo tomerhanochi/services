@@ -1,5 +1,7 @@
 use authn::prelude::Authenticate;
 use authn_identity::prelude::Identity;
+use authn_oidc_axum::prelude::OidcHttp;
+use axum::extract::FromRef;
 use axum::http::request::Parts;
 use file_server_core::prelude::{AccessStore, FileService, FileStore};
 use std::{error::Error, sync::Arc};
@@ -16,6 +18,7 @@ pub trait Ports: Send + Sync + 'static {
 }
 pub struct AppState<P> {
     pub ports: Arc<P>,
+    pub oidc: OidcHttp,
     pub css: Arc<String>,
     pub public_origin: String,
 }
@@ -23,9 +26,15 @@ impl<P> Clone for AppState<P> {
     fn clone(&self) -> Self {
         Self {
             ports: self.ports.clone(),
+            oidc: self.oidc.clone(),
             css: self.css.clone(),
             public_origin: self.public_origin.clone(),
         }
+    }
+}
+impl<P> FromRef<AppState<P>> for OidcHttp {
+    fn from_ref(state: &AppState<P>) -> Self {
+        state.oidc.clone()
     }
 }
 impl<P> AppState<P> {
