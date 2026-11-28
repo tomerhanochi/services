@@ -18,9 +18,9 @@ pub fn rename(at: &Location, current: &str, error: Option<&str>) -> impl IntoHtm
         .label("Name")
         .name("name")
         .value(current)
-        .required()
-        .autofocus()
-        .verbatim()
+        .required(true)
+        .autofocus(true)
+        .verbatim(true)
         .error(error.is_some())
         .supporting(error.unwrap_or("Letters, numbers, spaces and symbols except /"));
     let form = pane().child(form().id("rename").method(FormMethod::Post).child(field));

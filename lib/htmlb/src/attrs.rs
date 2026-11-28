@@ -239,7 +239,7 @@ impl CompileTimeHtmlSizeHint for bool {
 }
 impl RunTimeHtmlSizeHint for bool {
     fn size_hint(&self) -> usize {
-        if *self { 4 } else { 5 }
+        if *self { 0 } else { 1 }
     }
 }
 
