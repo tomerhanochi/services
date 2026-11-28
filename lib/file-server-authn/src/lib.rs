@@ -1,4 +1,4 @@
-//! Authentication composition for a file server: OIDC cookie and API bearer.
+//! Authentication composition for a file server: OIDC.
 
 mod authenticator;
 mod config;
@@ -6,7 +6,7 @@ mod error;
 mod setup;
 
 pub mod prelude {
-    pub use crate::authenticator::{AppAuthenticator, OidcAuthenticator, TokenAuthenticator};
+    pub use crate::authenticator::{AppAuthenticator, OidcAuthenticator};
     pub use crate::config::{AuthConfig, OidcAuthConfig};
     pub use crate::error::BuildError;
     pub use crate::setup::{AuthSetup, configure};
