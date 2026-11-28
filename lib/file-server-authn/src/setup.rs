@@ -5,9 +5,6 @@ use authn_oidc::prelude::{
     Sessions,
 };
 use authn_oidc_axum::prelude::{CookieSettings, OidcHttp, SuccessPath};
-use authn_token::prelude::TokenVerifier;
-use authn_token_axum::prelude::BearerTokenExtractor;
-use authn_token_postgres::prelude::PostgresTokens;
 use std::time::Duration;
 
 pub struct AuthSetup {
@@ -43,17 +40,10 @@ pub async fn configure(config: &AuthConfig) -> Result<AuthSetup, BuildError> {
     }
     let sessions = Sessions::default();
     let client = OidcClient::discover(client_config, sessions.clone()).await?;
-    let oidc_auth = Authenticator::new(cookies.extractor(), OidcVerifier::new(sessions, users));
+    let authenticator = Authenticator::new(cookies.extractor(), OidcVerifier::new(sessions, users));
     let oidc = OidcHttp::new(client, cookies, success);
-    let token = match &config.token {
-        Some(config) => Some(Authenticator::new(
-            BearerTokenExtractor,
-            TokenVerifier::new(PostgresTokens::connect(config).await?),
-        )),
-        None => None,
-    };
     Ok(AuthSetup {
-        authenticator: (oidc_auth, token),
+        authenticator,
         oidc,
     })
 }

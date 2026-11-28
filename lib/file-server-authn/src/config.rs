@@ -1,5 +1,4 @@
 use authn_identity::prelude::UserId;
-use authn_token_postgres::prelude::PostgresTokenConfig;
 use serde::Deserialize;
 use std::{collections::BTreeMap, fmt, path::PathBuf};
 
@@ -8,7 +7,6 @@ use std::{collections::BTreeMap, fmt, path::PathBuf};
 #[serde(deny_unknown_fields)]
 pub struct AuthConfig {
     pub oidc: OidcAuthConfig,
-    pub token: Option<PostgresTokenConfig>,
 }
 
 #[derive(Clone, Deserialize)]
