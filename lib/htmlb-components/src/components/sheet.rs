@@ -10,14 +10,14 @@ const SHEET_HEADLINE: &str = "md-sheet__headline";
 /// Tapping outside or pressing Escape closes it, without JavaScript.
 pub fn sheet() -> Sheet<Unset, Unset, ()> {
     Sheet {
-        id: None,
+        id: Unset,
         headline: Unset,
         content: (),
     }
 }
 
 pub struct Sheet<I, H, C> {
-    id: Option<I>,
+    id: I,
     headline: H,
     content: C,
 }
@@ -25,7 +25,7 @@ pub struct Sheet<I, H, C> {
 impl<I, H, C> Sheet<I, H, C> {
     pub fn id<I2: AttrValue>(self, id: I2) -> Sheet<I2, H, C> {
         Sheet {
-            id: Some(id),
+            id,
             headline: self.headline,
             content: self.content,
         }

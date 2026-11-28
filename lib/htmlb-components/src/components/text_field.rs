@@ -11,7 +11,7 @@ const TEXT_FIELD_SUPPORTING: &str = "md-text-field__supporting";
 pub fn text_field() -> TextField<Unset, Unset, &'static str, ()> {
     TextField {
         label: Unset,
-        name: None,
+        name: Unset,
         value: None,
         supporting: None,
         error: false,
@@ -23,7 +23,7 @@ pub fn text_field() -> TextField<Unset, Unset, &'static str, ()> {
 
 pub struct TextField<L, N, V, S> {
     label: L,
-    name: Option<N>,
+    name: N,
     value: Option<V>,
     supporting: Option<S>,
     error: bool,
@@ -49,7 +49,7 @@ impl<L, N, V, S> TextField<L, N, V, S> {
     pub fn name<N2: AttrValue>(self, name: N2) -> TextField<L, N2, V, S> {
         TextField {
             label: self.label,
-            name: Some(name),
+            name,
             value: self.value,
             supporting: self.supporting,
             error: self.error,
@@ -112,19 +112,19 @@ impl<L, N, V, S> TextField<L, N, V, S> {
         self
     }
 
-    pub fn required(mut self) -> Self {
-        self.required = true;
+    pub fn required(mut self, required: bool) -> Self {
+        self.required = required;
         self
     }
 
-    pub fn autofocus(mut self) -> Self {
-        self.autofocus = true;
+    pub fn autofocus(mut self, autofocus: bool) -> Self {
+        self.autofocus = autofocus;
         self
     }
 
     /// For names, codes and paths: no auto-capitalization, autocorrect or spell-check.
-    pub fn verbatim(mut self) -> Self {
-        self.verbatim = true;
+    pub fn verbatim(mut self, verbatim: bool) -> Self {
+        self.verbatim = verbatim;
         self
     }
 }

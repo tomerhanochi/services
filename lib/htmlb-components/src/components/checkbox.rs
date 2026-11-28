@@ -7,22 +7,22 @@ const CHECKBOX: &str = "md-checkbox";
 /// [`label`](crate::Actionable::label), so the whole row toggles it.
 pub fn checkbox() -> Checkbox<Unset, Unset, ()> {
     Checkbox {
-        name: None,
-        value: None,
+        name: Unset,
+        value: Unset,
         form: None,
     }
 }
 
 pub struct Checkbox<N, V, F> {
-    name: Option<N>,
-    value: Option<V>,
+    name: N,
+    value: V,
     form: Option<F>,
 }
 
 impl<N, V, F> Checkbox<N, V, F> {
     pub fn name<N2: AttrValue>(self, name: N2) -> Checkbox<N2, V, F> {
         Checkbox {
-            name: Some(name),
+            name,
             value: self.value,
             form: self.form,
         }
@@ -31,7 +31,7 @@ impl<N, V, F> Checkbox<N, V, F> {
     pub fn value<V2: AttrValue>(self, value: V2) -> Checkbox<N, V2, F> {
         Checkbox {
             name: self.name,
-            value: Some(value),
+            value,
             form: self.form,
         }
     }
