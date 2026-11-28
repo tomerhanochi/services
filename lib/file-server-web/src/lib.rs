@@ -7,6 +7,6 @@ mod security;
 mod state;
 
 pub mod prelude {
-    pub use crate::routes::router;
+    pub use crate::routes::{router, routes};
     pub use crate::state::{AppState, Ports};
 }

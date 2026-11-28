@@ -61,8 +61,8 @@ impl Server {
         .await?;
         let setup = configure(&config.auth).await?;
         access.sync_access(&grants, &principals).await?;
-        let oidc = setup.oidc;
         let state = AppState {
+            oidc: setup.oidc,
             ports: Arc::new(AppPorts {
                 files: FileService::new(store, access),
                 auth: setup.authenticator,
@@ -74,7 +74,7 @@ impl Server {
         };
         Ok(Self {
             listen: config.listen,
-            router: file_server_web::prelude::router(state, oidc),
+            router: file_server_web::prelude::router(state),
         })
     }
     pub fn router(self) -> Router {
