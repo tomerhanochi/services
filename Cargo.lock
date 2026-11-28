@@ -174,42 +174,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "authn-token"
-version = "0.1.0"
-dependencies = [
- "authn",
- "base64 0.22.1",
- "hotpath",
- "rand 0.8.8",
- "sha2",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "authn-token-axum"
-version = "0.1.0"
-dependencies = [
- "authn",
- "authn-axum",
- "authn-token",
- "axum",
- "hotpath",
-]
-
-[[package]]
-name = "authn-token-postgres"
-version = "0.1.0"
-dependencies = [
- "authn-identity",
- "authn-token",
- "hotpath",
- "serde",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
-]
-
-[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -882,7 +846,6 @@ name = "file-server"
 version = "0.1.0"
 dependencies = [
  "authn-identity",
- "authn-token",
  "axum",
  "error-stack",
  "figment",
@@ -917,9 +880,6 @@ dependencies = [
  "authn-identity",
  "authn-oidc",
  "authn-oidc-axum",
- "authn-token",
- "authn-token-axum",
- "authn-token-postgres",
  "axum",
  "hotpath",
  "serde",
