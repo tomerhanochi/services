@@ -1,212 +1,78 @@
-# File server
+# File Server
 
-A working Axum binary for browsing, downloading, renaming, and moving files in
-configured mounts. The restored legacy application uses the current `authn*`,
-`htmlb`, and `htmlb-components` crates. PostgreSQL stores role assignments, mount
-grants, and optional API-token digests through SQLx's PostgreSQL driver with
-Rustls. There is no Turso or unit-of-work dependency.
+A file browser built with Laravel for Rust 0.1.6, Inertia, and Svelte. The server uses PostgreSQL for Laravel sessions/cache and user access grants, and one local directory for files.
 
-## Run locally
+## Authentication and setup
 
-Install Rust, Just, and Docker, then configure OIDC and optionally an API token
-in the example TOML and run from the repository root. The live smoke test also uses Python 3:
+Authentication is OIDC only. Register this callback URL with the provider:
 
-```sh
-just bin file-server postgres-up
-mkdir -p /tmp/file-server-local/documents
-cp bin/file-server/file_server.example.toml /tmp/file-server-local/server.toml
-# Edit /tmp/file-server-local/server.toml with your OIDC provider settings.
-just bin file-server run /tmp/file-server-local/server.toml
+```text
+https://files.example/auth/oidc/callback
 ```
 
-Put files in `/tmp/file-server-local/documents`. OIDC enables the browser sign-in
-flow. API tokens authenticate requests directly and do not provide an interactive
-login flow.
-
-For a complete local OIDC setup, start the HTTPS development stack and run the
-server with its development config:
+Copy `.env.example` to `.env` and set a stable `APP_KEY`, `APP_URL`, PostgreSQL `DATABASE_URL`, and OIDC issuer, client, client secret, redirect URI, authorization URL, and token URL. Authorization/token endpoints must use HTTPS. Run migrations before startup:
 
 ```sh
-just bin file-server dev
+cargo run --bin file-server -- migrate
+cargo run --bin file-server -- serve
 ```
 
-Open <https://localhost:8443>, then sign in to the local Hydra consent flow with
-`foo@bar.com` / `foobar`. Trust Caddy's generated root certificate at
-`bin/file-server/.dev-caddy/caddy/pki/authorities/local/root.crt` in your
-browser to use the local HTTPS origin without warnings. The file-server OIDC
-client already trusts that CA through `tls_ca_file`. Stop the stack with
-`just bin file-server dev-down`; its PostgreSQL
-volume and generated local CA persist across restarts.
+Run from this directory. For local frontend development use `npm ci`, then `npm run dev`; for production use `npm run build`. The container listens on `0.0.0.0:8080`. Set `FILE_SERVER_ROOT` to the persistent local file directory. Laravel sessions and cache use PostgreSQL.
 
-The example Compose database binds localhost port 15432 and uses development
-credentials. `just bin file-server postgres-up 15434` overrides its published
-port. Run `just bin file-server postgres-down` to stop it; its named volume
-retains data.
+On first successful sign-in the app creates a user keyed by OIDC issuer and subject; it stores no password. Access is default-deny. Promote the first administrator directly in PostgreSQL:
 
-Build the standalone binary with `just bin file-server build-release`; run
-`file-server --help` for the config path rules. The binary handles SIGINT and
-SIGTERM for graceful shutdown. `/healthz` reports liveness; startup connects to
-PostgreSQL and applies embedded SQL migrations before serving.
+```sql
+UPDATE users SET is_admin = true, updated_at = now()
+WHERE issuer = 'https://issuer.example/' AND subject = 'provider-subject';
+```
 
-## Configuration
+The administrator UI at `/admin/users` manages browse, download, create, rename/move, modify, delete, share, workflow-execution, administrator, and optional folder-scope grants. The administrator flag is a separate application capability; it is not maintained in a roles config file.
 
-See [file_server.example.toml](file_server.example.toml). All inputs are literal
-configuration values. Startup constructs stores, connection pools, services,
-OIDC clients, and sessions internally.
+## Local preview
 
-A positional config path takes precedence over `FILE_SERVER_CONFIG`, whose
-default is `file-server.toml`. The TOML file is merged with `FILE_SERVER_*`
-environment overrides. Double underscores separate nested fields:
+The development Compose stack and the final app image are running locally. Open **https://localhost:8443**. The OIDC provider hostname is `hydra.localtest.me:8444`; it resolves to loopback without a hosts-file edit. Use the demo identity `foo@bar.com` with password `foobar`. This identity has administrator and full `Files` access in the local development database only.
+
+Caddy's development root certificate is at `bin/file-server/.dev-caddy/caddy/pki/authorities/local/root.crt`. To avoid the browser certificate warning, import this certificate into the macOS login keychain using Keychain Access and set it to **Always Trust**. Remove that trust entry after the preview if you no longer need it. The app container uses the same certificate from a read-only mount for its Hydra token exchange.
+
+## Implemented workflows
+
+- Directory navigation with breadcrumbs, search, cursor pagination, sort controls, list/grid views, multi-select, keyboard shortcuts, and drag/drop upload.
+- Single and multiple file upload, create file/folder, text editing, preview, rename, move, copy, delete, streamed TAR downloads, and safe TAR/ZIP extraction. Conflict handling asks before overwrite.
+- Per-file SHA-256 checksums with a copyable result; checksum access requires download permission within the user's granted path scope.
+- Scoped storage usage reports file count and bytes for the user's browsable path; it does not set or enforce a quota.
+- Optional named file workflows can run configured programs on files. They are disabled by default, configured through deployment environment variables, require both execute and download grants, and accept no user-supplied command text. They are not an interactive shell.
+- Image, audio, video, PDF, and text previews where supported by the browser.
+- Create, list, and revoke expiring public download shares.
+- Laravel policy checks for browse/download/write/share, user-grant management, path-prefix scoping, path traversal rejection, and escaping-symlink rejection.
+- `/healthz` for container probes.
+
+### Configured file workflows
+
+Workflows stay disabled unless `FILE_SERVER_COMMANDS_ENABLED=true`. Define `FILE_SERVER_WORKFLOWS` as a JSON array of named workflows, for example:
+
+```json
+[{"id":"optimize-image","label":"Optimize image","program":"/usr/local/bin/optimize-image","args":["{path}"]}]
+```
+
+Each `program` must be an absolute path to an executable supplied by the deployment. `args` is an array passed directly to Laravel's process API without a shell; `{path}`, `{name}`, and `{directory}` are expanded to the scoped file, its name, and its parent directory. The request only selects a workflow ID and a file path. Users need both the separate execute grant and download access to that file. Processes have a 30 second timeout, inherit no application environment (including OIDC/database secrets), and their output is discarded. The distroless container has no utility programs installed, so add any workflow executable explicitly in a deployment-specific image or provide it through a mounted volume.
+
+The current implementation has one local storage root. It supports safe TAR/ZIP extraction and optional file workflows, but not named mounts, an interactive shell, or all of filebrowser's command hooks. See [the parity checklist](../../FILEBROWSER_PARITY.md) for the feature-by-feature state and remaining work.
+
+## OIDC verification limitation
+
+Laravel's generic social driver handles the session-bound state and PKCE flow and exchanges the authorization code. The custom OIDC driver checks issuer, audience, subject, expiration, and authorized party when applicable. It currently does not verify the ID token's cryptographic signature or nonce. A successful callback test proves the local provider flow, not resistance to a malicious token issuer; production deployment requires completing verification with a maintained OIDC/JWT verifier and testing it against the chosen provider.
+
+## Container and measured assets
+
+The multi-stage [Containerfile](../../container/Containerfile) builds Vite assets and the release binary, then runs as uid/gid 65532 in a distroless runtime with port 8080. The image and release executable sizes, frontend bundle size, and OIDC/container smoke-test results are recorded in [the parity checklist](../../FILEBROWSER_PARITY.md).
+
+## Tests
+
+`cargo test -p file-server` runs unit and app tests. PostgreSQL integration cases are marked ignored and can be run with `FILE_SERVER_TEST_DATABASE_URL` pointing at a disposable test database, for example:
 
 ```sh
-FILE_SERVER_DATABASE__URL='postgres://user:password@db/files' \
-FILE_SERVER_LISTEN='0.0.0.0:8080' \
-FILE_SERVER_PUBLIC_URL='https://files.example' \
-just bin file-server run /path/to/server.toml
+FILE_SERVER_TEST_DATABASE_URL=postgres://USER:PASSWORD@localhost:5432/file_server_test \
+  cargo test -p file-server -- --ignored
 ```
 
-Mount paths are relative to the TOML file's parent directory. `public_url` must
-be an HTTP(S) origin. Database URLs and OIDC
-client secrets are redacted from config Debug output. Unknown configuration
-fields, duplicate mounts, and dangling role/mount references fail during parsing.
-
-`[roles.NAME]` maps mounts to `viewer` or `editor`. `[users]` and `[machines]`
-assign roles to local principal IDs. A viewer can list and download; an editor
-can also rename and move. Unlisted principals receive no grants. User and machine
-IDs occupy separate namespaces. On startup, config-owned role memberships and
-grants are replaced atomically in PostgreSQL; token records are left intact.
-
-Required `[auth.oidc]` contains provider settings and explicit subject-to-local-user mappings. The verified
-issuer and subject identify the mapping; email and provider roles are not used
-as local account IDs. Optional `[auth.token]` specifies the PostgreSQL token-store
-connection from `authn-token-postgres`. See [file-server-authn](../../lib/file-server-authn/README.md)
-for the exact settings and token table schema. A token may identify a user or a machine.
-
-OIDC routes are `/auth/login`, `/auth/callback`, and POST `/auth/logout`.
-Configure HTTPS at the external URL and provider; OIDC cookies are always Secure.
-OIDC sessions and pending logins currently remain bounded process-local state,
-so use one replica and expect sessions to end on restart.
-
-## Filesystem behavior
-
-File operations use Tokio. Paths are parsed into mount names and relative path
-components. Resolved symlinks outside a mount are rejected; renames use an atomic
-no-replace operation so existing destinations are preserved. Moves stay within
-one mount. Atomic mutations currently require Unix filesystem support for
-`RENAME_NOREPLACE` / `RENAME_EXCL`.
-
-The path-based adapters assume mount directories and their symlinks are managed
-by trusted code. Canonical path checks do not sandbox concurrent hostile
-filesystem writers. `cap-std` is intentionally deferred until an async capability
-adapter is selected.
-
-The UI uses the current Material components and generated theme CSS. Downloads
-are streamed, filenames are escaped, mutation routes check request origin, and
-responses include security and private-cache headers.
-
-## Test with Docker
-
-```sh
-just bin file-server test-postgres
-```
-
-The recipe creates its own disposable PostgreSQL Compose project on localhost
-port 15433, runs the entire workspace suite including database tests, then runs
-the built binary through a live HTTP smoke test. It verifies TOML/environment
-merging, authentication, listing, downloading, renaming, and graceful shutdown.
-Its container and volume are removed on exit. Pass a port, such as
-`just bin file-server test-postgres 15434`, to override the test port. Do not point the database integration tests at production: they replace
-config-owned access records.
-
-For an existing disposable PostgreSQL container:
-
-```sh
-TEST_DATABASE_URL='postgres://user:password@localhost:15432/file_server' \
-just test-all
-```
-
-Ordinary `just test` runs without PostgreSQL; the three
-database tests are explicitly ignored unless requested. No database is needed
-to compile the binary: SQLx queries use runtime binding, and migrations are
-embedded in the PostgreSQL adapter.
-
-`just --list` lists root commands; file-server commands are under
-`just bin file-server`. Use `just bin file-server build` and the root
-`just check` and `just fmt` recipes for development. `test-postgres` includes a
-live smoke check; no standalone smoke recipe is needed.
-
-## Profile requests
-
-Instrumentation follows the [profiling guide](https://hotpath.rs/blog/profiling-rust-guide)
-and [Grafana guide](https://hotpath.rs/blog/rust-performance-grafana). Normal builds
-leave all hotpath macros inactive. Enabling the executable's `hotpath` feature
-activates the shared profiler dependency across the libraries through Cargo
-feature unification. Individual instrumented libraries also expose `hotpath`
-for use by other executables; the executable must create a profiling guard.
-
-```sh
-just bin file-server profile /tmp/file-server-local/server.toml
-# Or match the unoptimized `just bin file-server run` build when investigating development latency:
-just bin file-server profile-debug /tmp/file-server-local/server.toml
-```
-
-Make requests in the browser, then press Ctrl-C for a report with p50/p95/p99
-function timings, SQL, routes, I/O and async-future activity. The authenticated
-request path includes credential extraction, token digest lookup or OIDC session
-verification, access queries, filesystem operations, page construction, and HTML
-serialization.
-OIDC discovery and login operations have function timings. SQLx tracing is
-installed separately from the console log filter, so `RUST_LOG=info` still captures
-SQL query timings and their function/route attribution.
-
-The Prometheus exporter is at <http://127.0.0.1:6772/metrics>. Optional allocation
-tracking is available with `just bin file-server profile-alloc CONFIG`; use
-separate timing and allocation runs when comparing latency. For a JSON report written on graceful
-shutdown:
-
-```sh
-HOTPATH_OUTPUT_FORMAT=json-pretty HOTPATH_OUTPUT_PATH=/tmp/file_server-profile.json \
-just bin file-server profile /tmp/file-server-local/server.toml
-```
-
-For the provisioned Docker dashboard, run these in separate terminals:
-
-```sh
-just bin file-server profiling-up
-just bin file-server profile-grafana /tmp/file-server-local/server.toml
-```
-
-Open <http://localhost:3001/d/file_server-hotpath> (user `admin`, password
-`local-profiling`). Prometheus is at <http://localhost:9090>. The dashboard shows
-route response p95, function time by route, queries per request, SQL duration,
-worker function duration, and optional allocations per request. Generate traffic
-for at least two scrapes (5 seconds apart) to populate rate-based panels.
-`just bin file-server profiling-down` stops this separate Compose project.
-
-`profile-grafana` exposes the exporter to the Docker bridge and supplies a
-matching development bearer token from `profiling/prometheus.yaml`. For a remote
-setup, choose your own `HOTPATH_PROMETHEUS_AUTH_TOKEN` and scrape credentials.
-The plain `profile` commands keep the exporter on loopback. Hotpath's other local
-metrics server defaults to port 6770; `HOTPATH_METRICS_SERVER_OFF=1` disables it.
-
-Interpret measurements with these boundaries:
-
-- Route duration ends at the response head. Download I/O continues to be measured
-  as the streaming body is consumed; it is not part of the response-head duration.
-- Async function times include waiting and nested calls. Do not add them together
-  to calculate request latency.
-- Bearer-token verification includes the database lookup. OIDC session checks
-  are process-local. Compare function and route timings with SQL metrics to
-  separate database wait from the rest of request processing.
-- Annotations do not log arguments or return values. Routes use templates and
-  SQL uses bound parameters; filenames, identities and credentials are not metric labels.
-- Compare `profile-debug` with `profile` before attributing development response
-  times to the database.
-
-`just bin file-server check-profile` checks all profiling code.
-`just bin file-server test-profile-postgres` runs the full suite against disposable Docker PostgreSQL, then verifies live
-route, SQL, token, I/O, allocation and Tokio metrics, exporter authentication,
-and JSON report generation during the binary smoke test.
-
-Release timing and allocation measurements, memory observations, and a reproducible
-Docker workload are documented in [profiling/measurements.md](profiling/measurements.md).
+Never point ignored integration tests at production data; they create and remove test users, grants, and files.

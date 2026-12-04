@@ -1,5 +1,18 @@
 # syntax=docker/dockerfile:1
 
+FROM node:24-bookworm-slim AS frontend
+ARG BIN
+WORKDIR /workspace
+COPY . .
+RUN set -eu; \
+    mkdir -p /out/frontend; \
+    if [ -f "bin/${BIN}/package.json" ]; then \
+      cd "bin/${BIN}"; \
+      npm ci; \
+      npm run build; \
+      cp -a public/build/. /out/frontend/; \
+    fi
+
 FROM lukemathwalker/cargo-chef:0.1.78-rust-1.99.1-slim-trixie@sha256:f122e3c240d1c05668b07179cf6fa07647db2a79a110f4bb8a91d75f90d5b8e4 AS chef
 WORKDIR /workspace
 
@@ -12,10 +25,18 @@ ARG BIN
 COPY --from=planner /workspace/recipe.json recipe.json
 RUN cargo chef cook --locked --release --bin "${BIN}" --recipe-path recipe.json
 COPY . .
+COPY --from=frontend /out/frontend/ "bin/${BIN}/public/build/"
 RUN cargo build --locked --release --bin "${BIN}" \
-    && install -D "target/release/${BIN}" /out/app
+    && install -D "target/release/${BIN}" /out/app \
+    && mkdir -p /out/runtime/resources/views /out/runtime/public/build /out/runtime/storage/files \
+    && if [ -d "bin/${BIN}/resources/views" ]; then cp -a "bin/${BIN}/resources/views/." /out/runtime/resources/views/; fi \
+    && if [ -d "bin/${BIN}/public/build" ]; then cp -a "bin/${BIN}/public/build/." /out/runtime/public/build/; fi
 
 FROM gcr.io/distroless/cc-debian13:nonroot AS runtime
+WORKDIR /app
 COPY --from=builder --chown=65532:65532 /out/app /usr/local/bin/app
+COPY --from=builder --chown=65532:65532 /out/runtime/ /app/
 USER 65532:65532
+EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/app"]
+CMD ["serve", "--host", "0.0.0.0", "--port", "8080"]

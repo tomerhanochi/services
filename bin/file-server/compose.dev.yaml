@@ -33,8 +33,8 @@ services:
     environment:
       DSN: postgres://file_server:development-only@postgres:5432/file_server?sslmode=disable
       SECRETS_SYSTEM: local-development-only-secret-replace-before-deploy
-      URLS_SELF_ISSUER: https://localhost:8444/
-      URLS_SELF_PUBLIC: https://localhost:8444/
+      URLS_SELF_ISSUER: https://hydra.localtest.me:8444/
+      URLS_SELF_PUBLIC: https://hydra.localtest.me:8444/
       URLS_LOGIN: https://localhost:8445/login
       URLS_CONSENT: https://localhost:8445/consent
       OIDC_SUBJECT_IDENTIFIERS_SUPPORTED_TYPES: public
@@ -52,8 +52,10 @@ services:
     command:
       - >-
         until curl -fsS http://hydra:4445/health/ready >/dev/null; do sleep 1; done;
-        if ! curl -fsS http://hydra:4445/clients/file-server-local >/dev/null; then
-        curl -fsS -X POST http://hydra:4445/clients -H 'Content-Type: application/json' --data-binary '{"client_id":"file-server-local","client_secret":"local-development-client-secret","grant_types":["authorization_code","refresh_token"],"response_types":["code"],"scope":"openid email profile","redirect_uris":["https://localhost:8443/auth/callback"],"token_endpoint_auth_method":"client_secret_basic"}';
+        if curl -fsS http://hydra:4445/admin/clients/file-server-local >/dev/null; then
+        curl -fsS -X PUT http://hydra:4445/admin/clients/file-server-local -H 'Content-Type: application/json' --data-binary '{"client_id":"file-server-local","client_secret":"local-development-client-secret","grant_types":["authorization_code","refresh_token"],"response_types":["code"],"scope":"openid email profile","redirect_uris":["https://localhost:8443/auth/oidc/callback"],"token_endpoint_auth_method":"client_secret_post"}';
+        else
+        curl -fsS -X POST http://hydra:4445/admin/clients -H 'Content-Type: application/json' --data-binary '{"client_id":"file-server-local","client_secret":"local-development-client-secret","grant_types":["authorization_code","refresh_token"],"response_types":["code"],"scope":"openid email profile","redirect_uris":["https://localhost:8443/auth/oidc/callback"],"token_endpoint_auth_method":"client_secret_post"}';
         fi
     depends_on:
       hydra:
@@ -89,6 +91,10 @@ services:
         condition: service_started
       consent:
         condition: service_started
+    networks:
+      default:
+        aliases:
+          - hydra.localtest.me
     healthcheck:
       test: ["CMD-SHELL", "test -s /data/caddy/pki/authorities/local/root.crt"]
       interval: 2s

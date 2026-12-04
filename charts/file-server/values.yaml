@@ -44,29 +44,25 @@ httpRoute:
             value: /
 
 fileServer:
-  listen: 0.0.0.0:8080
+  appName: FileServer
   publicUrl: https://files.example.com
-  postgresql:
-    maxConnections: 10
-    secretKeyRef:
-      name: file-server-postgres
-      key: url
+  databaseSecretKeyRef:
+    name: file-server-database
+    key: url
+  appKeySecretKeyRef:
+    name: file-server-app
+    key: app-key
   oidc:
     issuer: https://identity.example.com
     clientId: file-server
+    authorizationUrl: https://identity.example.com/oauth2/authorize
+    tokenUrl: https://identity.example.com/oauth2/token
     secretKeyRef:
       name: file-server-oauth
       key: client-secret
-    scopes:
-      - email
-      - profile
-    sessionTtlSecs: 3600
-    loginTtlSecs: 600
-    cookieName: __Host-oidc-session
-    successPath: /
-  mounts:
-    - name: documents
-      persistentVolumeClaimName: file-server-documents
+  files:
+    root: /var/lib/file-server/files
+    persistentVolumeClaimName: file-server-files
 
 resources: {}
 nodeSelector: {}

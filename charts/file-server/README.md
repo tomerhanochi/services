@@ -1,67 +1,51 @@
 # File Server Helm Chart
 
-This chart deploys the file-server container with a ConfigMap for non-secret
-settings and an optional Gateway API HTTPRoute. Each file
-mount uses a pre-existing PersistentVolumeClaim; the chart does not manage PVs
-or PVCs. PostgreSQL and OAuth client credentials come from pre-existing
-Kubernetes Secrets; the chart does not create or store credentials.
+This chart deploys the Laravel for Rust file browser on port 8080. It expects an existing PostgreSQL database and one existing PersistentVolumeClaim for the local file tree. The application runs as uid/gid 65532 with a read-only root filesystem; the files PVC is mounted at `/var/lib/file-server/files` by default.
 
-## Required secrets
+## Secrets
 
-Create the PostgreSQL Secret with a connection URL in the `url` key:
+Create three Kubernetes Secrets before installing the chart. Keep secret values out of Helm values files.
 
 ```sh
-kubectl create secret generic file-server-postgres \
+kubectl create secret generic file-server-database \
   --from-literal=url='postgres://USER:PASSWORD@HOST:5432/DATABASE'
-```
-
-Create the OAuth Secret with the client secret in the `client-secret` key:
-
-```sh
+kubectl create secret generic file-server-app \
+  --from-literal=app-key='base64:GENERATE_A_STABLE_LARAVEL_KEY'
 kubectl create secret generic file-server-oauth \
-  --from-literal=client-secret='OAUTH_CLIENT_SECRET'
+  --from-literal=client-secret='OIDC_CLIENT_SECRET'
 ```
 
-Keep credentials out of Helm values files. Set the references under
-`fileServer.postgresql.secretKeyRef` and `fileServer.oidc.secretKeyRef` to use
-different Secret names or keys.
+Generate the `APP_KEY` once with `/usr/local/bin/app key:generate --show` from the image (or `cargo run --bin file-server -- key:generate --show` in the workspace), then retain it across upgrades; changing it invalidates encrypted application data. Use a PostgreSQL role/database with permission to run the Laravel migrations. The app uses PostgreSQL-backed session and cache stores.
 
-## Configuration
+## Values
 
-Set `fileServer.publicUrl`, `fileServer.oidc.issuer`, and
-`fileServer.oidc.clientId` for the deployment. The chart derives the OAuth
-redirect URI from `publicUrl` by appending `/auth/callback`, which is the
-file-server's fixed callback route. Register that resulting URI with the OAuth
-provider. The chart does not currently configure local users, roles, or an
-OIDC subject-to-user mapping. OIDC access will need the planned role-claims
-support.
-
-Configure each mount with a file-server `name` and an existing
-`persistentVolumeClaimName`. The chart mounts that claim under
-`/var/mnt/<name>` and sets the corresponding file-server mount path
-automatically.
-
-Example values:
+Set `fileServer.publicUrl`, OIDC issuer/client and endpoint URLs, secret references, and an existing files PVC. The redirect URI is derived as `<publicUrl>/auth/oidc/callback`; register this exact URI with the OIDC provider. Authorization and token URLs must use HTTPS. The provider must return `iss`, `sub`, `aud`, and `exp` claims in its ID token.
 
 ```yaml
 fileServer:
   publicUrl: https://files.example.com
-  postgresql:
-    secretKeyRef:
-      name: file-server-postgres
-      key: url
+  databaseSecretKeyRef:
+    name: file-server-database
+    key: url
+  appKeySecretKeyRef:
+    name: file-server-app
+    key: app-key
   oidc:
-    issuer: https://identity.example.com
+    issuer: https://identity.example.com/
     clientId: file-server
+    authorizationUrl: https://identity.example.com/oauth2/authorize
+    tokenUrl: https://identity.example.com/oauth2/token
     secretKeyRef:
       name: file-server-oauth
       key: client-secret
-  mounts:
-    - name: documents
-      persistentVolumeClaimName: documents-pvc
+  files:
+    root: /var/lib/file-server/files
+    persistentVolumeClaimName: files-pvc
 ```
 
-An optional Gateway API route can be enabled with values like:
+The chart does not create PostgreSQL, Secrets, or the files PVC. A Helm pre-install/pre-upgrade Job runs the Laravel migrations using the configured database and app-key Secrets; Helm waits for it to succeed before installing or upgrading the app. It has one local file root and one replica by default; use a shared volume with appropriate locking semantics before scaling replicas. Liveness/readiness use Laravel's `/healthz` route. Terminate public TLS at an ingress or Gateway and configure `APP_URL` to the public HTTPS origin.
+
+An optional Gateway API HTTPRoute can be enabled with:
 
 ```yaml
 httpRoute:
@@ -73,22 +57,9 @@ httpRoute:
     - files.example.com
 ```
 
-The cluster must have the Gateway API `HTTPRoute` CRD and a compatible Gateway
-controller installed.
-
-## Install
-
-After publishing a chart version to GHCR:
+Install after publishing a chart version:
 
 ```sh
-helm registry login ghcr.io
 helm install files oci://ghcr.io/OWNER/services/charts/file-server \
-  --version CHART_VERSION \
-  --namespace files --create-namespace \
-  --set fileServer.publicUrl=https://files.example.com \
-  --set fileServer.oidc.issuer=https://identity.example.com \
-  --set fileServer.oidc.clientId=file-server
+  --version CHART_VERSION --namespace files --create-namespace
 ```
-
-Configure Gateway TLS for the public origin. The chart's container
-listens on `0.0.0.0:8080` and the Service exposes port 8080.

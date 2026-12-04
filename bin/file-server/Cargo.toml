@@ -3,38 +3,28 @@ name = "file-server"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
-description = "Self-hosted file browser with PostgreSQL-backed access and configurable authentication."
+description = "OIDC-authenticated file browser built with Laravel for Rust."
+
+[lib]
+name = "file_server"
+
+[[bin]]
+name = "file-server"
+path = "src/main.rs"
 
 [dependencies]
-hotpath = { workspace = true }
-error-stack = { workspace = true }
-file-server-authn = { path = "../../lib/file-server-authn" }
-file-server-core = { path = "../../lib/file-server-core" }
-file-server-fs = { path = "../../lib/file-server-fs" }
-file-server-postgres = { path = "../../lib/file-server-postgres" }
-file-server-web = { path = "../../lib/file-server-web" }
-htmlb-components = { path = "../../lib/htmlb-components" }
-htmlb-components-theme = { path = "../../lib/htmlb-components-theme" }
-authn-identity = { path = "../../lib/authn-identity" }
-axum = { workspace = true }
-figment = { version = "0.10", features = ["toml", "env"] }
-serde = { workspace = true }
-thiserror = { workspace = true }
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-url = "2"
-
-[dev-dependencies]
-tempfile = "3"
-sqlx = { workspace = true }
-authn-token = { path = "../../lib/authn-token" }
-tower = { version = "0.5", features = ["util"] }
-http-body-util = "0.1"
+async-tar = { version = "0.6.1", default-features = false, features = ["runtime-tokio"] }
+async_zip = { version = "=0.0.19", default-features = false, features = ["tokio", "deflate"] }
+futures-lite = "2.7"
+laravel = { package = "laravel-rust", version = "=0.1.6", features = ["database-postgres"] }
+serde = { workspace = true, features = ["derive"] }
 serde_json = "1"
-toml = "0.9"
+sha2 = { workspace = true }
+url = "2"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util"] }
+tokio-util = { version = "0.7", features = ["io", "compat"] }
+tempfile = "3"
+tracing = "0.1"
 
 [features]
-hotpath = ["hotpath/hotpath", "hotpath/axum-0-8", "hotpath/sqlx", "hotpath/tokio"]
-hotpath-alloc = ["hotpath", "hotpath/hotpath-alloc"]
-hotpath-prometheus = ["hotpath", "hotpath/hotpath-prometheus"]
+default = []
