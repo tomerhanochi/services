@@ -2411,6 +2411,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "laravel-custom-oidc-provider"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "laravel-rust",
+ "openidconnect",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "laravel-rust"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
