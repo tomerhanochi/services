@@ -12,7 +12,6 @@ pub struct User {
     pub subject: String,
     pub name: String,
     pub email: Option<String>,
-    pub is_admin: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

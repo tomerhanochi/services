@@ -27,6 +27,8 @@ The Svelte interface supports English and Hebrew, directory navigation, search, 
 
 Large directory pages are bounded in response size but currently scan the directory on each page. Symlink components are rejected; mount roots and local filesystem writers must be trusted because path-based checks cannot prevent hostile concurrent filesystem changes.
 
+The initial schema is defined in one migration. Because this is an initial implementation, databases created with earlier development migrations must be reset or migrated separately; this consolidated migration is intended for a fresh database.
+
 ## Tests
 
 Run `cargo test --workspace --all-targets` and `npm run check` from this directory. Database integration tests require a disposable PostgreSQL database and use shared temporary mount paths; run them serially:

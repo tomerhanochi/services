@@ -66,7 +66,6 @@ pub async fn callback(
             subject: identity.subject,
             name,
             email,
-            is_admin: false,
             ..
         }),
     )

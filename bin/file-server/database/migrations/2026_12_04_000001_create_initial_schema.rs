@@ -1,5 +1,13 @@
 use laravel::db::AnyTransaction;
 
+mod sessions {
+    laravel::session::table!();
+}
+
+mod cache {
+    laravel::cache::tables!();
+}
+
 pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("users", |table| {
@@ -14,16 +22,14 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
         .await?;
 
     tx.schema()
-        .create("user_mount_access", |table| {
-            table.id();
+        .create("file_server_user_roles", |table| {
             table.foreign_id("user_id").constrained().cascade_on_delete();
-            table.string("mount_name");
-            table.boolean("can_browse").default(false);
-            table.boolean("can_download").default(false);
-            table.boolean("can_write").default(false);
-            table.boolean("can_share").default(false);
-            table.unique(["user_id", "mount_name"]);
-            table.timestamps();
+            table.string("role_claim");
+            table.string("role");
+            table.unique(["user_id", "role_claim", "role"]);
         })
-        .await
+        .await?;
+
+    sessions::migrate(tx).await?;
+    cache::migrate(tx).await
 }

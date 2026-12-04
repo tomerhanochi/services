@@ -268,7 +268,6 @@ async fn seed_user_with_provider_role(
             subject: format!("test-{}", TEST_ROOT_ID.fetch_add(1, Ordering::Relaxed)),
             name: "Files test user",
             email: None,
-            is_admin: false,
         })
         .await
         .expect("insert test user");
