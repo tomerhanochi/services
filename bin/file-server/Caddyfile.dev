@@ -3,7 +3,7 @@ localhost:8443 {
 	reverse_proxy host.docker.internal:8080
 }
 
-localhost:8444 {
+hydra.localtest.me:8444 {
 	tls internal
 	reverse_proxy hydra:4444
 }

@@ -47,14 +47,45 @@ spec:
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           env:
-            - name: FILE_SERVER_CONFIG
-              value: /etc/file-server/config.toml
-            - name: FILE_SERVER_DATABASE__URL
+            - name: SERVER_HOST
+              value: 0.0.0.0
+            - name: SERVER_PORT
+              value: "8080"
+            - name: APP_NAME
+              value: {{ .Values.fileServer.appName | quote }}
+            - name: APP_ENV
+              value: production
+            - name: APP_DEBUG
+              value: "false"
+            - name: APP_URL
+              value: {{ .Values.fileServer.publicUrl | quote }}
+            - name: OIDC_ISSUER
+              value: {{ .Values.fileServer.oidc.issuer | quote }}
+            - name: OIDC_CLIENT_ID
+              value: {{ .Values.fileServer.oidc.clientId | quote }}
+            - name: OIDC_REDIRECT_URI
+              value: {{ printf "%s/auth/oidc/callback" (trimSuffix "/" .Values.fileServer.publicUrl) | quote }}
+            - name: OIDC_AUTHORIZATION_URL
+              value: {{ .Values.fileServer.oidc.authorizationUrl | quote }}
+            - name: OIDC_TOKEN_URL
+              value: {{ .Values.fileServer.oidc.tokenUrl | quote }}
+            - name: SESSION_DRIVER
+              value: database
+            - name: CACHE_STORE
+              value: database
+            - name: FILE_SERVER_ROOT
+              value: {{ .Values.fileServer.files.root | quote }}
+            - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: {{ required "fileServer.postgresql.secretKeyRef.name must name an existing Kubernetes Secret" .Values.fileServer.postgresql.secretKeyRef.name | quote }}
-                  key: {{ .Values.fileServer.postgresql.secretKeyRef.key | quote }}
-            - name: FILE_SERVER_AUTH__OIDC__CLIENT_SECRET
+                  name: {{ required "fileServer.databaseSecretKeyRef.name must name an existing Kubernetes Secret" .Values.fileServer.databaseSecretKeyRef.name | quote }}
+                  key: {{ .Values.fileServer.databaseSecretKeyRef.key | quote }}
+            - name: APP_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "fileServer.appKeySecretKeyRef.name must name an existing Kubernetes Secret" .Values.fileServer.appKeySecretKeyRef.name | quote }}
+                  key: {{ .Values.fileServer.appKeySecretKeyRef.key | quote }}
+            - name: OIDC_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
                   name: {{ required "fileServer.oidc.secretKeyRef.name must name an existing Kubernetes Secret" .Values.fileServer.oidc.secretKeyRef.name | quote }}
@@ -82,19 +113,9 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
-            - name: config
-              mountPath: /etc/file-server
-              readOnly: true
-            {{- range $index, $mount := .Values.fileServer.mounts }}
-            - name: mount-{{ $index }}
-              mountPath: {{ include "file-server.mountPath" $mount.name }}
-            {{- end }}
+            - name: files
+              mountPath: {{ .Values.fileServer.files.root | quote }}
       volumes:
-        - name: config
-          configMap:
-            name: {{ include "file-server.fullname" . }}-config
-        {{- range $index, $mount := .Values.fileServer.mounts }}
-        - name: mount-{{ $index }}
+        - name: files
           persistentVolumeClaim:
-            claimName: {{ required (printf "fileServer.mounts[%d].persistentVolumeClaimName must name an existing PVC" $index) $mount.persistentVolumeClaimName | quote }}
-        {{- end }}
+            claimName: {{ required "fileServer.files.persistentVolumeClaimName must name an existing PVC" .Values.fileServer.files.persistentVolumeClaimName | quote }}

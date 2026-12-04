@@ -1,0 +1,28 @@
+# Paths are relative to this configuration file. Keep secrets outside version control.
+[oidc]
+issuer = "https://identity.example"
+client_id = "files"
+redirect_uri = "https://files.example/auth/oidc/callback"
+# client_secret may instead be supplied via FILE_SERVER_OIDC_CLIENT_SECRET.
+# client_auth_post = true
+
+[mounts.documents]
+path = "./documents"
+
+[roles.readers.mounts.documents]
+browse = true
+download = true
+
+[roles.editors.mounts.documents]
+browse = true
+download = true
+create = true
+rename = true
+modify = true
+delete = true
+
+[oidc_roles]
+claim = "groups"
+[oidc_roles.map]
+"file-readers" = ["readers"]
+"file-editors" = ["editors"]

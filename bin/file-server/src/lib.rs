@@ -1,7 +1,9 @@
-mod config;
-mod server;
+pub mod app;
+pub mod auth;
+pub mod checksum;
+pub mod files;
+pub mod gitops;
+pub mod models;
+pub mod policies;
 
-pub mod prelude {
-    pub use crate::config::{Config, Mount};
-    pub use crate::server::{Server, run, shutdown_signal};
-}
+pub use app::configure;

@@ -1,0 +1,47 @@
+[oidc]
+issuer = "https://identity.example/"
+client_id = "files-test"
+redirect_uri = "https://files.example/auth/oidc/callback"
+
+[mounts.documents]
+path = "/tmp/file-server-test-documents"
+
+[mounts.photos]
+path = "/tmp/file-server-test-photos"
+
+[roles.readers.mounts.documents]
+browse = true
+download = true
+
+[roles.readers.mounts.photos]
+browse = true
+download = true
+
+[roles.editors.mounts.documents]
+browse = true
+download = true
+create = true
+rename = true
+modify = true
+delete = true
+
+[roles.editors.mounts.photos]
+browse = true
+download = true
+create = true
+rename = true
+modify = true
+delete = true
+
+[oidc_roles]
+claim = "groups"
+
+[oidc_roles.map]
+test-readers = ["readers"]
+test-editors = ["editors"]
+test-creators = ["creators"]
+
+[roles.creators.mounts.documents]
+browse = true
+download = true
+create = true
