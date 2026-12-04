@@ -1,5 +1,8 @@
 <script lang="ts">
   import { Link } from '@inertiajs/svelte';
+  import { locale, messages } from '../i18n';
+
+  const text = $derived(messages[$locale]);
 
   let { error }: { error: { status: number; message: string } } = $props();
 </script>
@@ -10,9 +13,9 @@
 
 <main class="error-page">
   <p class="error-code">{error.status}</p>
-  <h1>We couldn't open this page</h1>
+  <h1>{text['error.title']}</h1>
   <p class="error-message">{error.message}</p>
-  <Link href="/" class="back-link">Back to files</Link>
+  <Link href="/" class="back-link">{text['error.back']}</Link>
 </main>
 
 <style>

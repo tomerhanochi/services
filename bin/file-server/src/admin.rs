@@ -22,8 +22,6 @@ struct UserMountAccess {
     can_rename: bool,
     can_modify: bool,
     can_delete: bool,
-    can_share: bool,
-    can_execute: bool,
     created_at: Timestamp,
     updated_at: Timestamp,
 }
@@ -46,10 +44,6 @@ struct AccessProps {
     can_modify: bool,
     #[serde(rename = "canDelete")]
     can_delete: bool,
-    #[serde(rename = "canShare")]
-    can_share: bool,
-    #[serde(rename = "canExecute")]
-    can_execute: bool,
 }
 
 #[derive(Serialize)]
@@ -84,10 +78,6 @@ struct AccessForm {
     can_modify: Option<bool>,
     #[serde(rename = "canDelete", default)]
     can_delete: Option<bool>,
-    #[serde(rename = "canShare")]
-    can_share: bool,
-    #[serde(rename = "canExecute", default)]
-    can_execute: bool,
     #[serde(rename = "isAdmin")]
     is_admin: bool,
 }
@@ -126,8 +116,6 @@ async fn index(user: Authenticated<User>, inertia: Inertia) -> laravel::Result<P
                     can_rename: access.is_some_and(|grant| grant.can_rename),
                     can_modify: access.is_some_and(|grant| grant.can_modify),
                     can_delete: access.is_some_and(|grant| grant.can_delete),
-                    can_share: access.is_some_and(|grant| grant.can_share),
-                    can_execute: access.is_some_and(|grant| grant.can_execute),
                 },
             }
         })
@@ -164,10 +152,8 @@ async fn update_access(
     let can_modify = form.can_modify.unwrap_or(legacy_write);
     let can_delete = form.can_delete.unwrap_or(legacy_write);
     let can_write = can_create || can_rename || can_modify || can_delete;
-    let can_share = form.can_share;
-    let can_execute = form.can_execute;
     let path_prefix = files::checked_path(&form.path_prefix)?;
-    laravel::db::query!("INSERT INTO user_mount_access (user_id, mount_name, path_prefix, can_browse, can_download, can_write, can_create, can_rename, can_modify, can_delete, can_share, can_execute, created_at, updated_at) VALUES ({id}, 'Files', {path_prefix}, {can_browse}, {can_download}, {can_write}, {can_create}, {can_rename}, {can_modify}, {can_delete}, {can_share}, {can_execute}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) ON CONFLICT (user_id, mount_name) DO UPDATE SET path_prefix = EXCLUDED.path_prefix, can_browse = EXCLUDED.can_browse, can_download = EXCLUDED.can_download, can_write = EXCLUDED.can_write, can_create = EXCLUDED.can_create, can_rename = EXCLUDED.can_rename, can_modify = EXCLUDED.can_modify, can_delete = EXCLUDED.can_delete, can_share = EXCLUDED.can_share, can_execute = EXCLUDED.can_execute, updated_at = CURRENT_TIMESTAMP")
+    laravel::db::query!("INSERT INTO user_mount_access (user_id, mount_name, path_prefix, can_browse, can_download, can_write, can_create, can_rename, can_modify, can_delete, created_at, updated_at) VALUES ({id}, 'Files', {path_prefix}, {can_browse}, {can_download}, {can_write}, {can_create}, {can_rename}, {can_modify}, {can_delete}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) ON CONFLICT (user_id, mount_name) DO UPDATE SET path_prefix = EXCLUDED.path_prefix, can_browse = EXCLUDED.can_browse, can_download = EXCLUDED.can_download, can_write = EXCLUDED.can_write, can_create = EXCLUDED.can_create, can_rename = EXCLUDED.can_rename, can_modify = EXCLUDED.can_modify, can_delete = EXCLUDED.can_delete, updated_at = CURRENT_TIMESTAMP")
         .insert()
         .await?;
 

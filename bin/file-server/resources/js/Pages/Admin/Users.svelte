@@ -9,7 +9,7 @@
     name: string;
     email?: string | null;
     isAdmin: boolean;
-    access: { canBrowse: boolean; canDownload: boolean; canCreate: boolean; canRename: boolean; canModify: boolean; canDelete: boolean; canShare: boolean; canExecute: boolean; pathPrefix: string };
+    access: { canBrowse: boolean; canDownload: boolean; canCreate: boolean; canRename: boolean; canModify: boolean; canDelete: boolean; pathPrefix: string };
   };
 
   let { users, user }: { users: User[]; user: { name: string; isAdmin: boolean } } = $props();
@@ -27,7 +27,7 @@
       <div>
         <p class="eyebrow">Administration</p>
         <h1>User access</h1>
-        <p class="workspace-description">Control who can browse, download, create, move, edit, delete and share files.</p>
+        <p class="workspace-description">Control who can browse, download, create, move, edit, and delete files.</p>
       </div>
       <a class="button button-secondary admin-back-link" href="/">Back to files</a>
     </div>

@@ -59,18 +59,6 @@ impl FilesPolicy {
         Ok(laravel::db::query!("SELECT EXISTS (SELECT 1 FROM user_mount_access WHERE user_id = {user_id} AND mount_name = 'Files' AND can_delete) AS allowed")
             .select_one_as::<bool>().await?.unwrap_or(false))
     }
-
-    pub async fn share(user: &User) -> laravel::Result<bool> {
-        let user_id = user.id;
-        Ok(laravel::db::query!("SELECT EXISTS (SELECT 1 FROM user_mount_access WHERE user_id = {user_id} AND mount_name = 'Files' AND can_share) AS allowed")
-            .select_one_as::<bool>().await?.unwrap_or(false))
-    }
-
-    pub async fn execute(user: &User) -> laravel::Result<bool> {
-        let user_id = user.id;
-        Ok(laravel::db::query!("SELECT EXISTS (SELECT 1 FROM user_mount_access WHERE user_id = {user_id} AND mount_name = 'Files' AND can_execute) AS allowed")
-            .select_one_as::<bool>().await?.unwrap_or(false))
-    }
 }
 
 pub async fn authorize_browse(user: &laravel::auth::Authenticated<User>) -> laravel::Result<()> {
@@ -165,26 +153,6 @@ pub async fn authorize_delete_path(
     authorize_path(user, path).await
 }
 
-pub async fn authorize_share(user: &laravel::auth::Authenticated<User>) -> laravel::Result<()> {
-    user.authorize(FilesPolicy::share, ()).await
-}
-
-pub async fn authorize_execute(user: &laravel::auth::Authenticated<User>) -> laravel::Result<()> {
-    user.authorize(FilesPolicy::execute, ()).await
-}
-
-pub async fn can_execute(user: &laravel::auth::Authenticated<User>) -> laravel::Result<bool> {
-    user.can(FilesPolicy::execute, ()).await
-}
-
-pub async fn authorize_share_path(
-    user: &laravel::auth::Authenticated<User>,
-    path: &str,
-) -> laravel::Result<()> {
-    authorize_share(user).await?;
-    authorize_path(user, path).await
-}
-
 async fn authorize_path(
     user: &laravel::auth::Authenticated<User>,
     path: &str,
@@ -220,8 +188,4 @@ pub async fn can_delete(user: &laravel::auth::Authenticated<User>) -> laravel::R
 
 pub async fn can_download(user: &laravel::auth::Authenticated<User>) -> laravel::Result<bool> {
     user.can(FilesPolicy::download, ()).await
-}
-
-pub async fn can_share(user: &laravel::auth::Authenticated<User>) -> laravel::Result<bool> {
-    user.can(FilesPolicy::share, ()).await
 }

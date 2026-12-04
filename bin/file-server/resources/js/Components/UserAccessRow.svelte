@@ -1,7 +1,7 @@
 <script lang="ts">
   import { useForm } from '@inertiajs/svelte';
 
-  type Access = { canBrowse: boolean; canDownload: boolean; canCreate: boolean; canRename: boolean; canModify: boolean; canDelete: boolean; canShare: boolean; canExecute: boolean; pathPrefix?: string };
+  type Access = { canBrowse: boolean; canDownload: boolean; canCreate: boolean; canRename: boolean; canModify: boolean; canDelete: boolean; pathPrefix?: string };
   type Permission = Exclude<keyof Access, 'pathPrefix'>;
   type User = { id: number; issuer: string; subject: string; name: string; email?: string | null; isAdmin: boolean; access: Access };
 
@@ -14,8 +14,6 @@
     ['canRename', 'Rename and move', 'Change names; moving items also requires create access'],
     ['canModify', 'Edit text', 'Modify supported text files'],
     ['canDelete', 'Delete', 'Remove files and folders'],
-    ['canExecute', 'Run workflows', 'Run configured commands on files; requires download access'],
-    ['canShare', 'Share', 'Create public links (requires download access)'],
   ];
 
   function save(event: SubmitEvent) {
@@ -44,7 +42,7 @@
       {#each permissionLabels as [key, label, help]}
         <label class="permission-row">
           <span class="permission-copy"><strong>{label}</strong><small>{help}</small></span>
-          <input class="permission-checkbox" type="checkbox" bind:checked={form[key]} disabled={key === 'canShare' && !form.canDownload && !form.canShare} aria-label={`${label} permission for ${user.name}`} />
+          <input class="permission-checkbox" type="checkbox" bind:checked={form[key]} aria-label={`${label} permission for ${user.name}`} />
         </label>
       {/each}
       <label class="scope-field">

@@ -26,7 +26,7 @@ UPDATE users SET is_admin = true, updated_at = now()
 WHERE issuer = 'https://issuer.example/' AND subject = 'provider-subject';
 ```
 
-The administrator UI at `/admin/users` manages browse, download, create, rename/move, modify, delete, share, workflow-execution, administrator, and optional folder-scope grants. The administrator flag is a separate application capability; it is not maintained in a roles config file.
+The administrator UI at `/admin/users` manages browse, download, create, rename/move, modify, delete, administrator, and optional folder-scope grants. The administrator flag is a separate application capability; it is not maintained in a roles config file.
 
 ## Local preview
 
@@ -34,29 +34,14 @@ The development Compose stack and the final app image are running locally. Open 
 
 Caddy's development root certificate is at `bin/file-server/.dev-caddy/caddy/pki/authorities/local/root.crt`. To avoid the browser certificate warning, import this certificate into the macOS login keychain using Keychain Access and set it to **Always Trust**. Remove that trust entry after the preview if you no longer need it. The app container uses the same certificate from a read-only mount for its Hydra token exchange.
 
-## Implemented workflows
+## File browser features
 
 - Directory navigation with breadcrumbs, search, cursor pagination, sort controls, list/grid views, multi-select, keyboard shortcuts, and drag/drop upload.
-- Single and multiple file upload, create file/folder, text editing, preview, rename, move, copy, delete, streamed TAR downloads, and safe TAR/ZIP extraction. Conflict handling asks before overwrite.
-- Per-file SHA-256 checksums with a copyable result; checksum access requires download permission within the user's granted path scope.
-- Scoped storage usage reports file count and bytes for the user's browsable path; it does not set or enforce a quota.
-- Optional named file workflows can run configured programs on files. They are disabled by default, configured through deployment environment variables, require both execute and download grants, and accept no user-supplied command text. They are not an interactive shell.
-- Image, audio, video, PDF, and text previews where supported by the browser.
-- Create, list, and revoke expiring public download shares.
-- Laravel policy checks for browse/download/write/share, user-grant management, path-prefix scoping, path traversal rejection, and escaping-symlink rejection.
+- File upload, file/folder creation, text editing, preview, rename, move, copy, delete, streamed TAR downloads, and safe TAR/ZIP extraction. Conflict handling asks before overwrite.
+- Per-file SHA-256 checksums, browser previews, Laravel policy checks for file permissions, user grant management, path-prefix scoping, path traversal rejection, and escaping-symlink rejection.
 - `/healthz` for container probes.
 
-### Configured file workflows
-
-Workflows stay disabled unless `FILE_SERVER_COMMANDS_ENABLED=true`. Define `FILE_SERVER_WORKFLOWS` as a JSON array of named workflows, for example:
-
-```json
-[{"id":"optimize-image","label":"Optimize image","program":"/usr/local/bin/optimize-image","args":["{path}"]}]
-```
-
-Each `program` must be an absolute path to an executable supplied by the deployment. `args` is an array passed directly to Laravel's process API without a shell; `{path}`, `{name}`, and `{directory}` are expanded to the scoped file, its name, and its parent directory. The request only selects a workflow ID and a file path. Users need both the separate execute grant and download access to that file. Processes have a 30 second timeout, inherit no application environment (including OIDC/database secrets), and their output is discarded. The distroless container has no utility programs installed, so add any workflow executable explicitly in a deployment-specific image or provide it through a mounted volume.
-
-The current implementation has one local storage root. It supports safe TAR/ZIP extraction and optional file workflows, but not named mounts, an interactive shell, or all of filebrowser's command hooks. See [the parity checklist](../../FILEBROWSER_PARITY.md) for the feature-by-feature state and remaining work.
+The current implementation has one local storage root. Named mounts and role mapping from OIDC claims are planned separately. See [the migration task list](../../tasks/laravel-migration/02-removals.md) for current work.
 
 ## OIDC verification limitation
 

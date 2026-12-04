@@ -49,30 +49,6 @@ fn postgres_test_app() -> Application {
         .create()
 }
 
-fn postgres_workflow_test_app() -> Application {
-    let database_url = std::env::var("FILE_SERVER_TEST_DATABASE_URL")
-        .expect("set FILE_SERVER_TEST_DATABASE_URL to a disposable PostgreSQL database");
-    let root = test_file_root();
-    fs::create_dir_all(&root).expect("create temporary file root");
-    configure()
-        .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([
-            ("DATABASE_URL", database_url.as_str()),
-            ("SESSION_DRIVER", "memory"),
-            ("FILE_SERVER_ROOT", root.to_str().expect("UTF-8 temp path")),
-            ("OIDC_CLIENT_ID", ""),
-            ("OIDC_CLIENT_SECRET", ""),
-            ("OIDC_REDIRECT_URI", ""),
-            ("FILE_SERVER_COMMANDS_ENABLED", "true"),
-            (
-                "FILE_SERVER_WORKFLOWS",
-                r#"[{"id":"noop","label":"No-op","program":"/usr/bin/true","args":["{path}"]}]"#,
-            ),
-        ])
-        .refresh_database()
-        .create()
-}
-
 fn test_file_root() -> PathBuf {
     std::env::temp_dir().join(format!(
         "laravel-rust-fileserver-test-{}",
@@ -251,7 +227,7 @@ async fn seed_user(app: &Application, allow: bool) -> file_server::models::User 
         .expect("insert test user");
         let user_id = user.id;
         let grant = allow;
-        laravel::db::query!("INSERT INTO user_mount_access (user_id, mount_name, can_browse, can_download, can_write, can_create, can_rename, can_modify, can_delete, can_share, created_at, updated_at) VALUES ({user_id}, 'Files', {grant}, {grant}, {grant}, {grant}, {grant}, {grant}, {grant}, {grant}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)")
+        laravel::db::query!("INSERT INTO user_mount_access (user_id, mount_name, can_browse, can_download, can_write, can_create, can_rename, can_modify, can_delete, created_at, updated_at) VALUES ({user_id}, 'Files', {grant}, {grant}, {grant}, {grant}, {grant}, {grant}, {grant}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)")
             .insert()
             .await
             .expect("insert test mount grant");
@@ -357,92 +333,6 @@ async fn mount_policy_denies_by_default_and_allows_granted_listing_and_download(
     );
 }
 
-#[laravel::test(app = postgres_workflow_test_app)]
-#[ignore = "requires FILE_SERVER_TEST_DATABASE_URL pointing to disposable PostgreSQL"]
-async fn configured_workflows_require_an_explicit_execute_grant_and_download_scope(
-    app: Application,
-) {
-    let denied = seed_user(&app, true).await;
-    app.get("/workflows")
-        .acting_as(&denied)
-        .await
-        .assert_forbidden();
-
-    let allowed = seed_user(&app, true).await;
-    let user_id = allowed.id;
-    app.scope(async || {
-        let can_execute = true;
-        laravel::db::query!("UPDATE user_mount_access SET can_execute = {can_execute} WHERE user_id = {user_id} AND mount_name = 'Files'")
-            .update()
-            .await
-            .expect("grant workflow execution");
-    })
-    .await;
-    let listing = app.get("/workflows").acting_as(&allowed).await;
-    listing.assert_ok();
-    assert_eq!(
-        listing.json(),
-        serde_json::json!({"workflows":[{"id":"noop","label":"No-op"}]})
-    );
-
-    let root = test_file_root();
-    fs::create_dir_all(&root).expect("create test file root");
-    fs::write(root.join("workflow.txt"), "input").expect("write workflow fixture");
-    app.post("/workflows/noop/run")
-        .acting_as(&allowed)
-        .json(serde_json::json!({"path":"workflow.txt"}))
-        .await
-        .assert_ok()
-        .assert_json(serde_json::json!({"success":true,"exitCode":0}));
-
-    let scoped_id = allowed.id;
-    app.scope(async || {
-        let path_prefix = "restricted";
-        laravel::db::query!("UPDATE user_mount_access SET path_prefix = {path_prefix} WHERE user_id = {scoped_id} AND mount_name = 'Files'")
-            .update()
-            .await
-            .expect("restrict workflow file scope");
-    })
-    .await;
-    app.post("/workflows/noop/run")
-        .acting_as(&allowed)
-        .json(serde_json::json!({"path":"workflow.txt"}))
-        .await
-        .assert_not_found();
-}
-
-#[laravel::test(app = postgres_test_app)]
-#[ignore = "requires FILE_SERVER_TEST_DATABASE_URL pointing to disposable PostgreSQL"]
-async fn share_links_can_be_created_listed_and_revoked(app: Application) {
-    let user = seed_user(&app, true).await;
-    let root = test_file_root();
-    fs::create_dir_all(&root).expect("create temporary file root");
-    fs::write(root.join("shared.txt"), "share test").expect("write fixture file");
-
-    let created = app
-        .post("/shares")
-        .acting_as(&user)
-        .json(serde_json::json!({ "path": "shared.txt", "expires_in_seconds": 3600 }))
-        .await;
-    created.assert_ok();
-    let url = created.json()["url"]
-        .as_str()
-        .expect("share URL")
-        .to_owned();
-    let token = url.rsplit('/').next().expect("share token");
-    let shared = app.get(&url).await;
-    shared.assert_ok().assert_see("share test");
-
-    let shares = app.get("/shares").acting_as(&user).await;
-    shares.assert_ok().assert_json_count(1);
-    let share_id = shares.json()[0]["id"].as_i64().expect("share id");
-    app.delete(format!("/shares/{share_id}"))
-        .acting_as(&user)
-        .await
-        .assert_no_content();
-    app.get(format!("/share/{token}")).await.assert_not_found();
-}
-
 #[laravel::test(app = postgres_test_app)]
 #[ignore = "requires FILE_SERVER_TEST_DATABASE_URL pointing to disposable PostgreSQL"]
 async fn admin_can_manage_grants_but_cannot_demote_themselves(app: Application) {
@@ -482,7 +372,6 @@ async fn admin_can_manage_grants_but_cannot_demote_themselves(app: Application) 
             "canBrowse": true,
             "canDownload": true,
             "canWrite": true,
-            "canShare": false,
             "isAdmin": false,
             "pathPrefix": "team"
         }))
@@ -500,7 +389,6 @@ async fn admin_can_manage_grants_but_cannot_demote_themselves(app: Application) 
             "can_rename": true,
             "can_modify": true,
             "can_delete": true,
-            "can_share": false,
             "path_prefix": "team"
         }),
     )
@@ -516,7 +404,6 @@ async fn admin_can_manage_grants_but_cannot_demote_themselves(app: Application) 
             "canRename": false,
             "canModify": true,
             "canDelete": false,
-            "canShare": false,
             "isAdmin": false,
             "pathPrefix": "team"
         }))
@@ -542,7 +429,6 @@ async fn admin_can_manage_grants_but_cannot_demote_themselves(app: Application) 
             "canBrowse": false,
             "canDownload": false,
             "canWrite": false,
-            "canShare": false,
             "isAdmin": false,
             "pathPrefix": ""
         }))
@@ -750,45 +636,10 @@ async fn zip_extraction_streams_files_and_rejects_unsafe_entries(app: Applicatio
     assert!(!root.join("zip-oversized/large.txt").exists());
 }
 
-#[laravel::test(app = postgres_test_app)]
-#[ignore = "requires FILE_SERVER_TEST_DATABASE_URL pointing to disposable PostgreSQL"]
-async fn storage_usage_reports_only_the_browsable_mount_prefix(app: Application) {
-    let user = seed_user(&app, true).await;
-    let user_id = user.id;
-    let root = test_file_root();
-    fs::create_dir_all(root.join("usage-scope")).expect("create usage scope");
-    fs::write(root.join("usage-scope/file.txt"), "hello").expect("write scoped usage file");
-    fs::write(root.join("outside.txt"), "outside content").expect("write unscoped usage file");
-    app.scope(async || {
-        let path_prefix = "usage-scope";
-        laravel::db::query!("UPDATE user_mount_access SET path_prefix = {path_prefix} WHERE user_id = {user_id} AND mount_name = 'Files'")
-            .update()
-            .await
-            .expect("scope storage usage grant");
-    })
-    .await;
-
-    app.get("/storage/usage")
-        .acting_as(&user)
-        .await
-        .assert_ok()
-        .assert_json_path("usedBytes", 5)
-        .assert_json_path("fileCount", 1)
-        .assert_json_path("refreshAfterSeconds", 60);
-
-    let denied = seed_user(&app, false).await;
-    app.get("/storage/usage")
-        .acting_as(&denied)
-        .await
-        .assert_forbidden();
-}
-
 #[cfg(unix)]
 #[laravel::test(app = postgres_test_app)]
 #[ignore = "requires FILE_SERVER_TEST_DATABASE_URL pointing to disposable PostgreSQL"]
-async fn scoped_mount_rejects_symlink_escapes_for_files_search_mutations_and_shares(
-    app: Application,
-) {
+async fn scoped_mount_rejects_symlink_escapes_for_files_search_and_mutations(app: Application) {
     use std::os::unix::fs::symlink;
 
     let user = seed_user(&app, true).await;
@@ -810,8 +661,6 @@ async fn scoped_mount_rejects_symlink_escapes_for_files_search_mutations_and_sha
     fs::write(external.join("outside-secret.txt"), "outside secret")
         .expect("write outside fixture");
     symlink(&external, allowed.join("escape")).expect("create directory symlink escape");
-    fs::write(allowed.join("shared.txt"), "in-scope before replacement")
-        .expect("write in-scope share fixture");
 
     app.get("/files/allowed/escape")
         .acting_as(&user)
@@ -851,34 +700,11 @@ async fn scoped_mount_rejects_symlink_escapes_for_files_search_mutations_and_sha
         .acting_as(&user)
         .await
         .assert_not_found();
-    app.post("/shares")
-        .acting_as(&user)
-        .json(serde_json::json!({ "path": "allowed/escape/outside-secret.txt" }))
-        .await
-        .assert_not_found();
     app.post("/archive")
         .acting_as(&user)
         .json(serde_json::json!({ "paths": ["allowed/escape"] }))
         .await
         .assert_not_found();
-
-    let created = app
-        .post("/shares")
-        .acting_as(&user)
-        .json(serde_json::json!({ "path": "allowed/shared.txt", "expires_in_seconds": 3600 }))
-        .await;
-    created.assert_ok();
-    let public_url = created.json()["url"]
-        .as_str()
-        .expect("share URL")
-        .to_owned();
-    fs::remove_file(allowed.join("shared.txt")).expect("remove in-scope share target");
-    symlink(
-        external.join("outside-secret.txt"),
-        allowed.join("shared.txt"),
-    )
-    .expect("replace shared target with outside symlink");
-    app.get(&public_url).await.assert_not_found();
 
     let _ = fs::remove_dir_all(external);
 }

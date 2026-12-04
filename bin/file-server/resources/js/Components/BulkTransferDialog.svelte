@@ -72,7 +72,7 @@
     <input id="bulk-destination" class="text-field" bind:value={destination} autocomplete="off" placeholder="Files root" />
     <p class="field-help">Use a folder path relative to Files, such as <code>Archive/2026</code>. Leave blank for the Files root.</p>
     {#if working}<p class="field-help" aria-live="polite">{mode === 'move' ? 'Moving' : 'Copying'} {progress} of {paths.length} items…</p>{/if}
-    {#if error}<p class="share-error" role="alert">{error}</p>{/if}
+    {#if error}<p class="dialog-error" role="alert">{error}</p>{/if}
     <div class="dialog-actions">
       <button type="button" class="button button-secondary" onclick={close} disabled={working}>Cancel</button>
       <button type="submit" class="button button-primary" disabled={working}>{working ? 'Working…' : mode === 'move' ? 'Move items' : 'Copy items'}</button>

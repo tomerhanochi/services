@@ -1,5 +1,6 @@
 import { createInertiaApp } from '@inertiajs/svelte';
 import { mount, type Component } from 'svelte';
+import './i18n';
 import './styles.css';
 
 // Apply the saved appearance before Inertia mounts so the page does not flash

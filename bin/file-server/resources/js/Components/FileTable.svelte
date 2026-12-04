@@ -10,15 +10,12 @@
     modifiedAt?: string;
   };
   type SortKey = 'name' | 'modifiedAt' | 'size';
-  type Action = 'preview' | 'download' | 'checksum' | 'edit' | 'rename' | 'move' | 'copy' | 'extract' | 'share' | 'delete';
-  type Workflow = { id: string; label: string };
+  type Action = 'preview' | 'download' | 'checksum' | 'edit' | 'rename' | 'move' | 'copy' | 'extract' | 'delete';
 
-  let { entries, permissions, workflows = [], onAction, onWorkflow, onBulkAction, onDropFiles, bulkWorking = false }: {
+  let { entries, permissions, onAction, onBulkAction, onDropFiles, bulkWorking = false }: {
     entries: Entry[];
-    permissions: { canBrowse: boolean; canDownload: boolean; canWrite: boolean; canCreate?: boolean; canRename?: boolean; canModify?: boolean; canDelete?: boolean; canExecute?: boolean; canShare: boolean };
-    workflows?: Workflow[];
+    permissions: { canBrowse: boolean; canDownload: boolean; canWrite: boolean; canCreate?: boolean; canRename?: boolean; canModify?: boolean; canDelete?: boolean };
     onAction: (action: Action, entry: Entry) => void;
-    onWorkflow: (workflow: Workflow, entry: Entry) => void;
     onBulkAction: (action: 'archive' | 'delete' | 'move' | 'copy', paths: string[]) => void;
     onDropFiles: (items: DataTransferItem[]) => void;
     bulkWorking?: boolean;
@@ -207,7 +204,7 @@
             <td class="date-column file-date">{formatDate(entry.modifiedAt)}</td>
             <td class="size-column file-size">{entry.kind === 'directory' ? '—' : formatBytes(entry.size)}</td>
             <td class="actions-cell">
-              <FileActions {entry} {permissions} {workflows} {onAction} {onWorkflow} />
+              <FileActions {entry} {permissions} {onAction} />
             </td>
           </tr>
       {/each}
@@ -235,7 +232,7 @@
                 <span class="file-name-wrap"><span class="file-name">{entry.name}</span><span class="file-subtitle">{extension(entry.name) || 'File'}</span></span>
               </span>
             {/if}
-            <FileActions {entry} {permissions} {workflows} {onAction} {onWorkflow} />
+            <FileActions {entry} {permissions} {onAction} />
           </div>
           <div class="file-tile-meta"><span>{entry.kind === 'directory' ? 'Folder' : formatBytes(entry.size)}</span><span>{formatDate(entry.modifiedAt)}</span></div>
         </li>

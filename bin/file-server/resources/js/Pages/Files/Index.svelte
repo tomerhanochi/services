@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import { router } from '@inertiajs/svelte';
   import ActionDialog from '../../Components/ActionDialog.svelte';
   import AppHeader from '../../Components/AppHeader.svelte';
@@ -8,25 +8,20 @@
   import FileEditor from '../../Components/FileEditor.svelte';
   import PreviewDialog from '../../Components/PreviewDialog.svelte';
   import FileToolbar from '../../Components/FileToolbar.svelte';
-  import ShareDialog from '../../Components/ShareDialog.svelte';
-  import ShareManager from '../../Components/ShareManager.svelte';
   import ExtractDialog from '../../Components/ExtractDialog.svelte';
   import ChecksumDialog from '../../Components/ChecksumDialog.svelte';
-  import StorageUsage from '../../Components/StorageUsage.svelte';
-  import WorkflowDialog from '../../Components/WorkflowDialog.svelte';
 
   type Entry = { name: string; path: string; kind: 'directory' | 'file'; size?: number; modifiedAt?: string };
-  type Workflow = { id: string; label: string };
-  type Action = 'folder' | 'create-file' | 'upload' | 'shares' | 'preview' | 'download' | 'checksum' | 'edit' | 'rename' | 'move' | 'copy' | 'extract' | 'share' | 'delete';
+  type Action = 'folder' | 'create-file' | 'upload' | 'preview' | 'download' | 'checksum' | 'edit' | 'rename' | 'move' | 'copy' | 'extract' | 'delete';
   type DialogState = { mode: 'folder' | 'create-file' | 'upload' | 'rename' | 'move' | 'copy' | 'delete'; target?: Entry };
 
-  let { mount, path, entries, breadcrumbs, user, permissions = { canBrowse: true, canDownload: false, canWrite: false, canCreate: false, canRename: false, canModify: false, canDelete: false, canExecute: false, canShare: false }, searchQuery = '', nextCursor = null, hasMore = false }: {
+  let { mount, path, entries, breadcrumbs, user, permissions = { canBrowse: true, canDownload: false, canWrite: false, canCreate: false, canRename: false, canModify: false, canDelete: false }, searchQuery = '', nextCursor = null, hasMore = false }: {
     mount: { name: string };
     path: string;
     entries: Entry[];
     breadcrumbs: Array<{ label: string; path: string }>;
     user?: { name: string } | null;
-    permissions?: { canBrowse: boolean; canDownload: boolean; canWrite: boolean; canCreate?: boolean; canRename?: boolean; canModify?: boolean; canDelete?: boolean; canExecute?: boolean; canShare: boolean };
+    permissions?: { canBrowse: boolean; canDownload: boolean; canWrite: boolean; canCreate?: boolean; canRename?: boolean; canModify?: boolean; canDelete?: boolean };
     searchQuery?: string;
     nextCursor?: string | null;
     hasMore?: boolean;
@@ -36,34 +31,15 @@
   let listingIdentity = untrack(() => `${path}\u0000${searchQuery}`);
   let loadingMore = $state(false);
   let dialog = $state<DialogState | null>(null);
-  let shareEntry = $state<Entry | null>(null);
   let editorEntry = $state<Entry | null>(null);
   let extractEntry = $state<Entry | null>(null);
   let checksumEntry = $state<Entry | null>(null);
-  let workflows = $state<Workflow[]>([]);
-  let workflowRun = $state<{ workflow: Workflow; entry: Entry } | null>(null);
-  let showShareManager = $state(false);
   let previewEntry = $state<Entry | null>(null);
   let bulkWorking = $state(false);
   let bulkError = $state('');
   let uploadStatus = $state('');
   let pendingFiles = $state<File[]>([]);
   let transfer = $state<{ mode: 'move' | 'copy'; paths: string[] } | null>(null);
-
-  onMount(() => {
-    if (!permissions.canExecute || !permissions.canDownload) return;
-    const controller = new AbortController();
-    void fetch('/workflows', { credentials: 'same-origin', headers: { Accept: 'application/json' }, signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) return;
-        const payload = await response.json() as { workflows?: Workflow[] };
-        workflows = Array.isArray(payload.workflows)
-          ? payload.workflows.filter((item) => typeof item.id === 'string' && typeof item.label === 'string')
-          : [];
-      })
-      .catch(() => { if (!controller.signal.aborted) workflows = []; });
-    return () => controller.abort();
-  });
 
   $effect(() => {
     const identity = `${path}\u0000${searchQuery}`;
@@ -79,10 +55,6 @@
       dialog = { mode: action };
       return;
     }
-    if (action === 'shares') {
-      showShareManager = true;
-      return;
-    }
     if (!entry) return;
     if (action === 'preview') {
       previewEntry = entry;
@@ -90,10 +62,6 @@
     }
     if (action === 'download') {
       window.location.assign(`/download/${entry.path.split('/').map(encodeURIComponent).join('/')}`);
-      return;
-    }
-    if (action === 'share') {
-      shareEntry = entry;
       return;
     }
     if (action === 'edit') {
@@ -111,11 +79,6 @@
       return;
     }
     dialog = { mode: action, target: entry };
-  }
-
-  function openWorkflow(workflow: Workflow, entry: Entry) {
-    if (!permissions.canExecute || !permissions.canDownload || entry.kind !== 'file') return;
-    workflowRun = { workflow, entry };
   }
 
   function searchFiles(value: string) {
@@ -345,24 +308,18 @@
       <span class="mount-badge"><span class="mount-dot" aria-hidden="true"></span>Private mount</span>
     </div>
 
-    <FileToolbar {breadcrumbs} itemCount={displayedEntries.length} canCreate={(permissions.canCreate ?? permissions.canWrite) && !searchQuery} canShare={permissions.canShare && permissions.canDownload} onAction={(action) => handleAction(action)} />
+    <FileToolbar {breadcrumbs} itemCount={displayedEntries.length} canCreate={(permissions.canCreate ?? permissions.canWrite) && !searchQuery} onAction={(action) => handleAction(action)} />
     {#if bulkError}<p class="bulk-error" role="alert">{bulkError}</p>{/if}
     {#if uploadStatus}<p class="field-help" role="status" aria-live="polite">{uploadStatus}</p>{/if}
-    <FileTable entries={displayedEntries} {permissions} {workflows} {bulkWorking} onAction={(action, entry) => handleAction(action, entry)} onWorkflow={openWorkflow} onBulkAction={handleBulkAction} onDropFiles={handleDroppedFiles} />
+    <FileTable entries={displayedEntries} {permissions} {bulkWorking} onAction={(action, entry) => handleAction(action, entry)} onBulkAction={handleBulkAction} onDropFiles={handleDroppedFiles} />
     {#if hasMore}<div class="load-more-wrap"><button type="button" class="button button-secondary" onclick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more'}</button></div>{/if}
-    <footer class="workspace-footer"><span>{displayedEntries.length} {displayedEntries.length === 1 ? 'item' : 'items'} loaded here</span><StorageUsage /></footer>
+    <footer class="workspace-footer"><span>{displayedEntries.length} {displayedEntries.length === 1 ? 'item' : 'items'} loaded here</span></footer>
   </main>
 
   {#if dialog}
     {#key `${dialog.mode}:${dialog.target?.path ?? path}`}
       <ActionDialog mode={dialog.mode} currentPath={path} target={dialog.target} initialFiles={pendingFiles} onClose={() => { dialog = null; pendingFiles = []; }} />
     {/key}
-  {/if}
-  {#if shareEntry}
-    <ShareDialog entry={shareEntry} onClose={() => { shareEntry = null; }} />
-  {/if}
-  {#if showShareManager}
-    <ShareManager onClose={() => { showShareManager = false; }} />
   {/if}
   {#if previewEntry}
     <PreviewDialog entry={previewEntry} onClose={() => { previewEntry = null; }} />
@@ -379,7 +336,5 @@
   {#if checksumEntry}
     <ChecksumDialog entry={checksumEntry} onClose={() => { checksumEntry = null; }} />
   {/if}
-  {#if workflowRun}
-    <WorkflowDialog entry={workflowRun.entry} workflow={workflowRun.workflow} onClose={(success) => { workflowRun = null; if (success) router.reload(); }} />
-  {/if}
+
 </div>

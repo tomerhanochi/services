@@ -74,32 +74,6 @@ fn contains_symlink(root: &std::path::Path, path: &str) -> std::io::Result<bool>
     Ok(!current.starts_with(&root))
 }
 
-/// Resolve an existing regular file below the configured disk without following symlinks.
-pub(crate) async fn absolute_existing_file(path: &str) -> laravel::Result<PathBuf> {
-    let path = checked_path(path)?;
-    let root = FILE_ROOT
-        .get()
-        .and_then(|root| root.read().ok().map(|root| root.clone()))
-        .ok_or_else(|| laravel::abort(500))?;
-    laravel::task::spawn_blocking(move || -> laravel::Result<PathBuf> {
-        let canonical_root = std::fs::canonicalize(&root).map_err(|_| laravel::abort(500))?;
-        if contains_symlink(&canonical_root, &path).map_err(|_| laravel::abort(404))? {
-            return Err(laravel::abort(404));
-        }
-        let candidate = canonical_root.join(&path);
-        let metadata = std::fs::metadata(&candidate).map_err(|_| laravel::abort(404))?;
-        if !metadata.is_file() {
-            return Err(laravel::abort(422));
-        }
-        let canonical = std::fs::canonicalize(candidate).map_err(|_| laravel::abort(404))?;
-        if !canonical.starts_with(&canonical_root) {
-            return Err(laravel::abort(404));
-        }
-        Ok(canonical)
-    })
-    .await?
-}
-
 #[cfg(all(test, unix))]
 #[test]
 fn path_scope_rejects_internal_symlink_escapes() {
@@ -160,10 +134,6 @@ struct Permissions {
     can_modify: bool,
     #[serde(rename = "canDelete")]
     can_delete: bool,
-    #[serde(rename = "canShare")]
-    can_share: bool,
-    #[serde(rename = "canExecute")]
-    can_execute: bool,
 }
 
 struct DirectoryPage {
@@ -244,8 +214,6 @@ async fn permissions(user: &Authenticated<User>) -> laravel::Result<Permissions>
         can_rename: policies::can_rename(user).await?,
         can_modify: policies::can_modify(user).await?,
         can_delete: policies::can_delete(user).await?,
-        can_share: policies::can_share(user).await?,
-        can_execute: policies::can_execute(user).await?,
     })
 }
 
