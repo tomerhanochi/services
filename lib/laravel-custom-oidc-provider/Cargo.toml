@@ -20,6 +20,7 @@ tokio = { workspace = true, features = ["macros", "rt"] }
 chrono = "0.4"
 rsa = "0.9"
 rand = "0.8"
+reqwest = { version = "0.13", default-features = false, features = ["cookies", "form", "rustls"] }
 
 [features]
 default = []

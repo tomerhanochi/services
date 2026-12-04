@@ -106,8 +106,8 @@ pub enum OidcError {
     Configuration(&'static str),
     #[error("OIDC provider request failed")]
     Provider(#[source] Box<dyn std::error::Error + Send + Sync>),
-    #[error("OIDC callback was rejected")]
-    InvalidCallback,
+    #[error("OIDC callback was rejected: {0}")]
+    InvalidCallback(&'static str),
     #[error("OIDC ID token verification failed")]
     InvalidToken(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("OIDC provider state is unavailable")]
@@ -330,7 +330,9 @@ impl OidcProvider {
         transaction: &LoginTransaction,
     ) -> Result<VerifiedClaims, OidcError> {
         if code.is_empty() || !valid_callback_state(callback_state, transaction)? {
-            return Err(OidcError::InvalidCallback);
+            return Err(OidcError::InvalidCallback(
+                "state mismatch or expired transaction",
+            ));
         }
         let nonce = Nonce::new(transaction.nonce.clone());
         let pkce = PkceCodeVerifier::new(transaction.pkce_verifier.clone());
@@ -347,7 +349,9 @@ impl OidcProvider {
             .request_async(&self.0.http)
             .await
             .map_err(|error| OidcError::Provider(Box::new(error)))?;
-        let token = response.id_token().ok_or(OidcError::InvalidCallback)?;
+        let token = response
+            .id_token()
+            .ok_or(OidcError::InvalidCallback("token response has no ID token"))?;
         macro_rules! verify_access_token_hash {
             ($verified:expr, $verifier:expr) => {
                 if let Some(expected) = $verified.access_token_hash() {
@@ -384,7 +388,7 @@ impl OidcProvider {
                             .as_bytes()
                             .ct_eq(expected.as_str().as_bytes()),
                     ) {
-                        return Err(OidcError::InvalidCallback);
+                        return Err(OidcError::InvalidCallback("access-token hash mismatch"));
                     }
                 }
             };
@@ -416,7 +420,7 @@ impl OidcProvider {
         let parts = compact_token
             .split('.')
             .nth(1)
-            .ok_or(OidcError::InvalidCallback)?
+            .ok_or(OidcError::InvalidCallback("ID token has no claims payload"))?
             .to_owned();
         let bytes = URL_SAFE_NO_PAD
             .decode(parts)
@@ -426,13 +430,13 @@ impl OidcProvider {
         let issuer = claims
             .get("iss")
             .and_then(Value::as_str)
-            .ok_or(OidcError::InvalidCallback)?
+            .ok_or(OidcError::InvalidCallback("ID token has no issuer claim"))?
             .to_owned();
         let subject = claims
             .get("sub")
             .and_then(Value::as_str)
             .filter(|sub| !sub.is_empty())
-            .ok_or(OidcError::InvalidCallback)?
+            .ok_or(OidcError::InvalidCallback("ID token has no subject claim"))?
             .to_owned();
         Ok(VerifiedClaims {
             issuer,
