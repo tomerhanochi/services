@@ -28,15 +28,19 @@ async fn app_roles(user_id: i64) -> laravel::Result<BTreeSet<String>> {
     Ok(gitops::config().map_provider_roles(&roles))
 }
 
-async fn grants(user: &Authenticated<User>, mount: &str) -> laravel::Result<Grant> {
+pub async fn grants(user: &Authenticated<User>, mount: &str) -> laravel::Result<Grant> {
+    grants_from_roles(&app_roles(user.id).await?, mount)
+}
+
+fn grants_from_roles(roles: &BTreeSet<String>, mount: &str) -> laravel::Result<Grant> {
     if !gitops::config().mounts.contains_key(mount) {
         return Err(laravel::abort(404));
     }
     let mut result = Grant::default();
-    for role in app_roles(user.id).await? {
+    for role in roles {
         if let Some(grant) = gitops::config()
             .roles
-            .get(&role)
+            .get(role)
             .and_then(|role| role.mounts.get(mount))
         {
             result.browse |= grant.browse;
@@ -52,8 +56,9 @@ async fn grants(user: &Authenticated<User>, mount: &str) -> laravel::Result<Gran
 
 pub async fn accessible_mounts(user: &Authenticated<User>) -> laravel::Result<Vec<String>> {
     let mut result = Vec::new();
+    let roles = app_roles(user.id).await?;
     for name in gitops::config().mounts.keys() {
-        if grants(user, name).await?.browse {
+        if grants_from_roles(&roles, name)?.browse {
             result.push(name.clone());
         }
     }

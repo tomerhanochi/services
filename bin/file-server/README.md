@@ -1,63 +1,39 @@
-# File Server
+# File server
 
-A file browser built with Laravel for Rust 0.1.6, Inertia, and Svelte. The server uses PostgreSQL for Laravel sessions/cache and user access grants, and one local directory for files.
+A Laravel Rust 0.1.6 file browser with an Inertia/Svelte interface. Users authenticate through OIDC; PostgreSQL stores users, verified provider-role names, sessions, and the framework cache. Local passwords and API tokens are not supported.
 
-## Authentication and setup
+## Configuration
 
-Authentication is OIDC only. Register this callback URL with the provider:
+Copy `file-server.example.toml` to `file-server.toml` and edit it. The file defines the OIDC issuer and client, named mounts, application roles, and a mapping from a verified OIDC role claim to application roles. Mount and optional CA certificate paths are relative to the configuration file. A missing or malformed role claim grants no roles; role grants from multiple mapped roles are combined. Roles and mounts are deployment configuration, not editable through the UI.
 
-```text
-https://files.example/auth/oidc/callback
-```
+Copy `.env.example` to `.env`. Set `APP_URL`, `APP_KEY`, `DATABASE_URL`, `FILE_SERVER_CONFIG`, and, if needed, `FILE_SERVER_OIDC_CLIENT_SECRET`. The environment secret overrides the file's optional `oidc.client_secret`; keep secrets out of Git. Set `oidc.client_auth_post = true` in the TOML if the identity provider uses `client_secret_post`. The identity provider must allow the configured redirect URI.
 
-Copy `.env.example` to `.env` and set a stable `APP_KEY`, `APP_URL`, PostgreSQL `DATABASE_URL`, and OIDC issuer, client, client secret, redirect URI, authorization URL, and token URL. Authorization/token endpoints must use HTTPS. Run migrations before startup:
+The provider discovers endpoints and keys from the issuer, verifies signed ID tokens, issuer, audience, expiry, nonce, state and PKCE, and stores the login transaction in Laravel's session. A successful login replaces the user's stored provider roles. Configuration mapping is applied during authorization; changes to the provider's role membership take effect at the user's next login. Changing the configured claim path invalidates roles obtained from the previous claim until the next login.
+
+From `bin/file-server`:
 
 ```sh
+npm ci
+npm run build
 cargo run --bin file-server -- migrate
 cargo run --bin file-server -- serve
 ```
 
-Run from this directory. For local frontend development use `npm ci`, then `npm run dev`; for production use `npm run build`. The container listens on `0.0.0.0:8080`. Set `FILE_SERVER_ROOT` to the persistent local file directory. Laravel sessions and cache use PostgreSQL.
+Use production settings (`APP_ENV=production`, `APP_DEBUG=false`) and a stable private `APP_KEY` for deployment. The application requires PostgreSQL and a writable directory for each configured mount. The container listens on port 8080 and must be supplied the TOML configuration and mount directories, for example as read-only config and writable volumes. The reusable provider is in `lib/laravel-custom-oidc-provider`; its `OidcConfig` is independent of environment variables and files.
 
-On first successful sign-in the app creates a user keyed by OIDC issuer and subject; it stores no password. Access is default-deny. Promote the first administrator directly in PostgreSQL:
+## Features
 
-```sql
-UPDATE users SET is_admin = true, updated_at = now()
-WHERE issuer = 'https://issuer.example/' AND subject = 'provider-subject';
-```
+The Svelte interface supports English and Hebrew, directory navigation, search, cursor-based listing, sorting, list/grid views, keyboard shortcuts, uploads, editing, previews, file operations, checksums, TAR downloads and TAR/ZIP extraction. The application uses Laravel storage and policies for named mounts. Sharing links, storage-usage reporting and file workflows are not present.
 
-The administrator UI at `/admin/users` manages browse, download, create, rename/move, modify, delete, administrator, and optional folder-scope grants. The administrator flag is a separate application capability; it is not maintained in a roles config file.
-
-## Local preview
-
-The development Compose stack and the final app image are running locally. Open **https://localhost:8443**. The OIDC provider hostname is `hydra.localtest.me:8444`; it resolves to loopback without a hosts-file edit. Use the demo identity `foo@bar.com` with password `foobar`. This identity has administrator and full `Files` access in the local development database only.
-
-Caddy's development root certificate is at `bin/file-server/.dev-caddy/caddy/pki/authorities/local/root.crt`. To avoid the browser certificate warning, import this certificate into the macOS login keychain using Keychain Access and set it to **Always Trust**. Remove that trust entry after the preview if you no longer need it. The app container uses the same certificate from a read-only mount for its Hydra token exchange.
-
-## File browser features
-
-- Directory navigation with breadcrumbs, search, cursor pagination, sort controls, list/grid views, multi-select, keyboard shortcuts, and drag/drop upload.
-- File upload, file/folder creation, text editing, preview, rename, move, copy, delete, streamed TAR downloads, and safe TAR/ZIP extraction. Conflict handling asks before overwrite.
-- Per-file SHA-256 checksums, browser previews, Laravel policy checks for file permissions, user grant management, path-prefix scoping, path traversal rejection, and escaping-symlink rejection.
-- `/healthz` for container probes.
-
-The current implementation has one local storage root. Named mounts and role mapping from OIDC claims are planned separately. See [the migration task list](../../tasks/laravel-migration/02-removals.md) for current work.
-
-## OIDC verification limitation
-
-Laravel's generic social driver handles the session-bound state and PKCE flow and exchanges the authorization code. The custom OIDC driver checks issuer, audience, subject, expiration, and authorized party when applicable. It currently does not verify the ID token's cryptographic signature or nonce. A successful callback test proves the local provider flow, not resistance to a malicious token issuer; production deployment requires completing verification with a maintained OIDC/JWT verifier and testing it against the chosen provider.
-
-## Container and measured assets
-
-The multi-stage [Containerfile](../../container/Containerfile) builds Vite assets and the release binary, then runs as uid/gid 65532 in a distroless runtime with port 8080. The image and release executable sizes, frontend bundle size, and OIDC/container smoke-test results are recorded in [the parity checklist](../../FILEBROWSER_PARITY.md).
+Large directory pages are bounded in response size but currently scan the directory on each page. Symlink components are rejected; mount roots and local filesystem writers must be trusted because path-based checks cannot prevent hostile concurrent filesystem changes.
 
 ## Tests
 
-`cargo test -p file-server` runs unit and app tests. PostgreSQL integration cases are marked ignored and can be run with `FILE_SERVER_TEST_DATABASE_URL` pointing at a disposable test database, for example:
+Run `cargo test --workspace --all-targets` and `npm run check` from this directory. Database integration tests require a disposable PostgreSQL database and use shared temporary mount paths; run them serially:
 
 ```sh
 FILE_SERVER_TEST_DATABASE_URL=postgres://USER:PASSWORD@localhost:5432/file_server_test \
-  cargo test -p file-server -- --ignored --test-threads=1
+  cargo test -p file-server --test app -- --ignored --test-threads=1
 ```
 
-Never point ignored integration tests at production data; they create and remove test users, grants, and files.
+Never point these tests at production. See `tasks/laravel-migration/` for current task status and outstanding verification.

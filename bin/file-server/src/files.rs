@@ -191,14 +191,15 @@ pub fn routes(route: &mut laravel::routing::Router) {
 }
 
 async fn permissions(user: &Authenticated<User>, mount: &str) -> laravel::Result<Permissions> {
+    let grant = policies::grants(user, mount).await?;
     Ok(Permissions {
-        can_browse: true,
-        can_download: policies::can_download(user, mount).await?,
-        can_write: policies::can_write(user, mount).await?,
-        can_create: policies::can_create(user, mount).await?,
-        can_rename: policies::can_rename(user, mount).await?,
-        can_modify: policies::can_modify(user, mount).await?,
-        can_delete: policies::can_delete(user, mount).await?,
+        can_browse: grant.browse,
+        can_download: grant.download,
+        can_write: grant.create || grant.rename || grant.modify || grant.delete,
+        can_create: grant.create,
+        can_rename: grant.rename,
+        can_modify: grant.modify,
+        can_delete: grant.delete,
     })
 }
 
