@@ -1,6 +1,7 @@
-import { derived, get, writable } from 'svelte/store';
-import { messages, type Locale, type MessageKey } from './messages';
+import { writable } from 'svelte/store';
+import { messages, type Locale } from './messages';
 export { messages } from './messages';
+export type { Locale, MessageKey } from './messages';
 
 const storageKey = 'fileserver-locale';
 const supportedLocales = Object.keys(messages) as Locale[];
@@ -35,10 +36,4 @@ export function setLocale(value: Locale): void {
   } catch {
     // The selected locale remains active for this session.
   }
-}
-
-export function t(key: MessageKey, params: Record<string, string | number> = {}): string {
-  const selected = get(currentLocale);
-  const message = messages[selected][key] ?? messages.en[key];
-  return message.replace(/\{(\w+)\}/g, (placeholder: string, name: string) => String(params[name] ?? placeholder));
 }

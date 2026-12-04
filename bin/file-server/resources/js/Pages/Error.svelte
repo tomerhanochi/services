@@ -8,7 +8,7 @@
 </script>
 
 <svelte:head>
-  <title>{error.status} · File browser</title>
+  <title>{error.status} · {text['app.name']}</title>
 </svelte:head>
 
 <main class="error-page">

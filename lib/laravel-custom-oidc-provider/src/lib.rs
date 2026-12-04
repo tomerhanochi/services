@@ -229,6 +229,65 @@ impl OidcProvider {
         })))
     }
 
+    /// Build a provider with trusted static metadata for route tests that must not contact an
+    /// external identity service. This constructor is absent from normal production builds.
+    #[cfg(feature = "test-support")]
+    pub fn from_test_metadata(
+        config: OidcConfig,
+        authorization_endpoint: &str,
+    ) -> Result<Self, OidcError> {
+        use openidconnect::{
+            AuthUrl, JsonWebKeySetUrl, ResponseTypes, TokenUrl,
+            core::{CoreJwsSigningAlgorithm, CoreResponseType, CoreSubjectIdentifierType},
+        };
+        if !authorization_endpoint.starts_with("https://") {
+            return Err(OidcError::Configuration(
+                "test authorization endpoint must use HTTPS",
+            ));
+        }
+        let issuer = openidconnect::IssuerUrl::new(config.issuer.clone())
+            .map_err(|_| OidcError::Configuration("invalid test issuer"))?;
+        let auth_url = AuthUrl::new(authorization_endpoint.to_owned())
+            .map_err(|_| OidcError::Configuration("invalid test authorization endpoint"))?;
+        let jwks_url =
+            JsonWebKeySetUrl::new(format!("{}/jwks", config.issuer.trim_end_matches('/')))
+                .map_err(|_| OidcError::Configuration("invalid test JWKS endpoint"))?;
+        let token_url = TokenUrl::new(format!("{}/token", config.issuer.trim_end_matches('/')))
+            .map_err(|_| OidcError::Configuration("invalid test token endpoint"))?;
+        let redirect_uri = openidconnect::RedirectUrl::new(config.redirect_uri.clone())
+            .map_err(|_| OidcError::Configuration("invalid test redirect URI"))?;
+        let metadata = CoreProviderMetadata::new(
+            issuer,
+            auth_url,
+            jwks_url,
+            vec![ResponseTypes::new(vec![CoreResponseType::Code])],
+            vec![CoreSubjectIdentifierType::Public],
+            vec![CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256],
+            openidconnect::EmptyAdditionalProviderMetadata {},
+        )
+        .set_token_endpoint(Some(token_url));
+        let client = CoreClient::from_provider_metadata(
+            metadata,
+            openidconnect::ClientId::new(config.client_id.clone()),
+            config
+                .client_secret
+                .as_ref()
+                .map(|secret| openidconnect::ClientSecret::new(secret.clone())),
+        )
+        .set_redirect_uri(redirect_uri)
+        .set_auth_type(config.client_auth.oauth());
+        let http = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|error| OidcError::Provider(Box::new(error)))?;
+        Ok(Self(Arc::new(Inner {
+            client: Mutex::new(client),
+            http,
+            config,
+        })))
+    }
+
     /// Start a code flow. Store all four returned values in Laravel's session and consume them
     /// once on the callback before calling [`complete_login`](Self::complete_login).
     pub fn begin_login(&self) -> Result<LoginRequest, OidcError> {
@@ -270,17 +329,7 @@ impl OidcProvider {
         callback_state: &str,
         transaction: &LoginTransaction,
     ) -> Result<VerifiedClaims, OidcError> {
-        if code.is_empty()
-            || callback_state.is_empty()
-            || unix_time()?
-                .checked_sub(transaction.issued_at)
-                .is_none_or(|age| age > 600)
-            || !bool::from(
-                callback_state
-                    .as_bytes()
-                    .ct_eq(transaction.state.as_bytes()),
-            )
-        {
+        if code.is_empty() || !valid_callback_state(callback_state, transaction)? {
             return Err(OidcError::InvalidCallback);
         }
         let nonce = Nonce::new(transaction.nonce.clone());
@@ -430,6 +479,15 @@ impl OidcProvider {
     }
 }
 
+fn valid_callback_state(state: &str, transaction: &LoginTransaction) -> Result<bool, OidcError> {
+    let age = unix_time()?
+        .checked_sub(transaction.issued_at)
+        .filter(|age| *age <= 600);
+    Ok(!state.is_empty()
+        && age.is_some()
+        && bool::from(state.as_bytes().ct_eq(transaction.state.as_bytes())))
+}
+
 fn unix_time() -> Result<u64, OidcError> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -464,5 +522,223 @@ mod tests {
         );
         assert_eq!(config.issuer, "https://issuer.example");
         assert_eq!(config.scopes, ["openid", "profile", "email"]);
+    }
+
+    #[test]
+    fn callback_state_is_bound_to_the_browser_session_and_single_use_fields_expire() {
+        let now = unix_time().unwrap();
+        let transaction = LoginTransaction {
+            state: "state-1".into(),
+            nonce: "nonce-1".into(),
+            pkce_verifier: "pkce-1".into(),
+            issued_at: now,
+        };
+        assert!(valid_callback_state("state-1", &transaction).unwrap());
+        assert!(!valid_callback_state("wrong-state", &transaction).unwrap());
+
+        let expired = LoginTransaction {
+            issued_at: now.saturating_sub(601),
+            ..transaction
+        };
+        assert!(!valid_callback_state("state-1", &expired).unwrap());
+    }
+
+    #[tokio::test]
+    async fn discovery_rejects_non_https_issuer_and_redirect_before_network_access() {
+        let config = OidcConfig::new(
+            "http://issuer.example",
+            "client",
+            "https://app.example/callback",
+        );
+        assert!(matches!(
+            OidcProvider::discover(config).await,
+            Err(OidcError::Configuration(_))
+        ));
+    }
+
+    #[test]
+    fn oidc_verification_accepts_valid_claims_and_rejects_bad_signature_nonce_issuer_audience_and_expiry()
+     {
+        use openidconnect::{
+            Audience, ClientId, ClientSecret, IssuerUrl, Nonce, StandardClaims, SubjectIdentifier,
+            core::{
+                CoreHmacKey, CoreIdToken, CoreIdTokenClaims, CoreIdTokenVerifier,
+                CoreJsonWebKeySet, CoreJwsSigningAlgorithm,
+            },
+        };
+
+        let issuer_value = "https://issuer.example";
+        let issuer = IssuerUrl::new(issuer_value.into()).unwrap();
+        let client_id = ClientId::new("fileserver".into());
+        let now = chrono::Utc::now();
+        let make_token =
+            |secret: &[u8], token_issuer: &str, audience: &str, nonce: &str, expires_in: i64| {
+                CoreIdToken::new(
+                    CoreIdTokenClaims::new(
+                        IssuerUrl::new(token_issuer.into()).unwrap(),
+                        vec![Audience::new(audience.into())],
+                        now + chrono::Duration::seconds(expires_in),
+                        now,
+                        StandardClaims::new(SubjectIdentifier::new("user-1".into())),
+                        Default::default(),
+                    )
+                    .set_nonce(Some(Nonce::new(nonce.into()))),
+                    &CoreHmacKey::new(secret.to_vec()),
+                    CoreJwsSigningAlgorithm::HmacSha256,
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+        let verifier = CoreIdTokenVerifier::new_confidential_client(
+            client_id,
+            ClientSecret::new("correct-secret".into()),
+            issuer.clone(),
+            CoreJsonWebKeySet::new(vec![]),
+        )
+        .set_allowed_algs(vec![CoreJwsSigningAlgorithm::HmacSha256]);
+
+        let valid = make_token(
+            b"correct-secret",
+            issuer_value,
+            "fileserver",
+            "expected-nonce",
+            120,
+        );
+        assert!(
+            valid
+                .claims(&verifier, &Nonce::new("expected-nonce".into()))
+                .is_ok()
+        );
+
+        let bad_signature = make_token(
+            b"wrong-secret",
+            issuer_value,
+            "fileserver",
+            "expected-nonce",
+            120,
+        );
+        assert!(matches!(
+            bad_signature.claims(&verifier, &Nonce::new("expected-nonce".into())),
+            Err(ClaimsVerificationError::SignatureVerification(_))
+        ));
+
+        let bad_nonce = make_token(
+            b"correct-secret",
+            issuer_value,
+            "fileserver",
+            "wrong-nonce",
+            120,
+        );
+        assert!(matches!(
+            bad_nonce.claims(&verifier, &Nonce::new("expected-nonce".into())),
+            Err(ClaimsVerificationError::InvalidNonce(_))
+        ));
+
+        let bad_issuer = make_token(
+            b"correct-secret",
+            "https://attacker.example",
+            "fileserver",
+            "expected-nonce",
+            120,
+        );
+        assert!(matches!(
+            bad_issuer.claims(&verifier, &Nonce::new("expected-nonce".into())),
+            Err(ClaimsVerificationError::InvalidIssuer(_))
+        ));
+
+        let bad_audience = make_token(
+            b"correct-secret",
+            issuer_value,
+            "other-client",
+            "expected-nonce",
+            120,
+        );
+        assert!(matches!(
+            bad_audience.claims(&verifier, &Nonce::new("expected-nonce".into())),
+            Err(ClaimsVerificationError::InvalidAudience(_))
+        ));
+
+        let expired = make_token(
+            b"correct-secret",
+            issuer_value,
+            "fileserver",
+            "expected-nonce",
+            -1,
+        );
+        assert!(matches!(
+            expired.claims(&verifier, &Nonce::new("expected-nonce".into())),
+            Err(ClaimsVerificationError::Expired(_))
+        ));
+    }
+
+    #[test]
+    fn rotated_jwks_key_is_rejected_until_the_new_key_is_discovered() {
+        use openidconnect::{
+            Audience, ClientId, IssuerUrl, JsonWebKeyId, Nonce, StandardClaims, SubjectIdentifier,
+            core::{
+                CoreIdToken, CoreIdTokenClaims, CoreIdTokenVerifier, CoreJsonWebKey,
+                CoreJsonWebKeySet, CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey,
+            },
+        };
+        use rsa::{
+            RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, pkcs8::LineEnding, traits::PublicKeyParts,
+        };
+
+        fn signing_key(kid_name: &str) -> (CoreRsaPrivateSigningKey, CoreJsonWebKey) {
+            let private = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap();
+            let pem = private.to_pkcs1_pem(LineEnding::LF).unwrap();
+            let kid = JsonWebKeyId::new(kid_name.into());
+            let signer =
+                CoreRsaPrivateSigningKey::from_pem(pem.as_str(), Some(kid.clone())).unwrap();
+            let public = private.to_public_key();
+            let jwk = CoreJsonWebKey::new_rsa(
+                public.n().to_bytes_be(),
+                public.e().to_bytes_be(),
+                Some(kid),
+            );
+            (signer, jwk)
+        }
+
+        let (_old_signer, old_jwk) = signing_key("old-key");
+        let (new_signer, new_jwk) = signing_key("new-key");
+        let issuer = IssuerUrl::new("https://issuer.example".into()).unwrap();
+        let client_id = ClientId::new("fileserver".into());
+        let nonce = Nonce::new("login-nonce".into());
+        let now = chrono::Utc::now();
+        let token = CoreIdToken::new(
+            CoreIdTokenClaims::new(
+                issuer.clone(),
+                vec![Audience::new("fileserver".into())],
+                now + chrono::Duration::minutes(2),
+                now,
+                StandardClaims::new(SubjectIdentifier::new("user-1".into())),
+                Default::default(),
+            )
+            .set_nonce(Some(nonce.clone())),
+            &new_signer,
+            CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+            None,
+            None,
+        )
+        .unwrap();
+        let old_verifier = CoreIdTokenVerifier::new_public_client(
+            client_id.clone(),
+            issuer.clone(),
+            CoreJsonWebKeySet::new(vec![old_jwk]),
+        );
+        assert!(matches!(
+            token.claims(&old_verifier, &nonce),
+            Err(ClaimsVerificationError::SignatureVerification(
+                SignatureVerificationError::NoMatchingKey
+            ))
+        ));
+
+        let refreshed_verifier = CoreIdTokenVerifier::new_public_client(
+            client_id,
+            issuer,
+            CoreJsonWebKeySet::new(vec![new_jwk]),
+        );
+        assert!(token.claims(&refreshed_verifier, &nonce).is_ok());
     }
 }

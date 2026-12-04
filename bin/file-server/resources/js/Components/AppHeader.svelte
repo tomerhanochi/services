@@ -7,7 +7,7 @@
   const text = $derived(messages[$locale]);
 
   let { user, query = '', onSearch }: {
-    user?: { name: string; isAdmin?: boolean } | null;
+    user?: { name: string } | null;
     query?: string;
     onSearch?: (query: string) => void;
   } = $props();
@@ -66,7 +66,7 @@
   {#if onSearch}
     <form class="global-search" role="search" onsubmit={submit}>
       <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-      <input aria-label={text['files.search']} aria-keyshortcuts="/ Control+K Meta+K" title={`${text['files.search']} (press / or Ctrl+K)`} placeholder={text['files.search']} bind:value />
+      <input aria-label={text['files.search']} aria-keyshortcuts="/ Control+K Meta+K" title={text['header.searchTitle'].replace('{search}', text['files.search'])} placeholder={text['files.search']} bind:value />
       {#if value}
       <button type="button" class="search-clear" aria-label={text['header.clearSearch']} onclick={() => { value = ''; onSearch?.(''); }}>×</button>
       {/if}
@@ -78,12 +78,11 @@
 
   <div class="header-account">
     <LocalePicker />
-    <button type="button" class="header-tool" aria-label={text['header.toggleTheme'].replace('{theme}', theme === 'dark' ? 'light' : 'dark')} aria-pressed={theme === 'dark'} onclick={toggleTheme}>{theme === 'dark' ? '☀' : '☾'}</button>
+    <button type="button" class="header-tool" aria-label={text['header.toggleTheme'].replace('{theme}', theme === 'dark' ? text['theme.light'] : text['theme.dark'])} aria-pressed={theme === 'dark'} onclick={toggleTheme}>{theme === 'dark' ? '☀' : '☾'}</button>
     <button type="button" class="header-tool" aria-label={text['header.shortcuts']} aria-keyshortcuts="?" onclick={() => showShortcuts = true}>?</button>
     {#if user}
       <span class="avatar" aria-hidden="true">{user.name.trim().charAt(0).toUpperCase() || 'U'}</span>
       <span class="header-user">{user.name}</span>
-      {#if user.isAdmin}<a class="admin-link" href="/admin/users">{text['nav.admin']}</a>{/if}
       <Link href="/logout" method="post" as="button" class="sign-out">{text['nav.signOut']}</Link>
     {:else}
       <a class="sign-in" href="/login">{text['nav.signIn']}</a>

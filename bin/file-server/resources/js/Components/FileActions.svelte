@@ -4,14 +4,15 @@
 
   type Entry = { name: string; path: string; kind: 'directory' | 'file' };
   type Action = 'preview' | 'download' | 'checksum' | 'edit' | 'rename' | 'move' | 'copy' | 'extract' | 'delete';
-  let { entry, permissions, onAction }: {
+  let { entry, mount, permissions, onAction }: {
     entry: Entry;
+    mount: string;
     permissions: { canBrowse: boolean; canDownload: boolean; canWrite: boolean; canCreate?: boolean; canRename?: boolean; canModify?: boolean; canDelete?: boolean };
     onAction: (action: Action, entry: Entry) => void;
   } = $props();
   let menuElement: HTMLDetailsElement;
 
-  const fileHref = (path: string) => `/download/${path.split('/').map(encodeURIComponent).join('/')}`;
+  const fileHref = (path: string) => `/download/${encodeURIComponent(mount)}/${path.split('/').map(encodeURIComponent).join('/')}`;
   const editable = (name: string) => /\.(txt|md|markdown|json|csv|xml|yaml|yml|toml|log|ini|conf|sh|rs|py|js|ts|css|html)$/i.test(name);
   const extractable = (name: string) => /\.(tar|zip)$/i.test(name);
 

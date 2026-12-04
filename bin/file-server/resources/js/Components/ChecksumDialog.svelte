@@ -1,9 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { locale, messages } from '../i18n';
+
+  const text = $derived(messages[$locale]);
 
   type Entry = { name: string; path: string };
   type Checksum = { path: string; sha256: string; bytes: number };
-  let { entry, onClose }: { entry: Entry; onClose: () => void } = $props();
+  let { mount, entry, onClose }: { mount: string; entry: Entry; onClose: () => void } = $props();
   let dialogElement: HTMLDialogElement;
   let result = $state<Checksum | null>(null);
   let error = $state('');
@@ -24,16 +27,16 @@
   async function loadChecksum(signal: AbortSignal) {
     const urlPath = entry.path.split('/').map(encodeURIComponent).join('/');
     try {
-      const response = await fetch(`/checksum/${urlPath}`, {
+      const response = await fetch(`/checksum/${encodeURIComponent(mount)}/${urlPath}`, {
         credentials: 'same-origin',
         headers: { Accept: 'application/json' },
         signal,
       });
-      if (!response.ok) throw new Error(`Could not calculate checksum (${response.status}).`);
+      if (!response.ok) throw new Error(text['dialog.checksumStatusFailed'].replace('{status}', String(response.status)));
       result = await response.json() as Checksum;
     } catch (cause) {
       if (signal.aborted) return;
-      error = cause instanceof Error ? cause.message : 'Could not calculate the checksum.';
+      error = cause instanceof Error ? cause.message : text['dialog.checksumFailed'];
     } finally {
       if (!signal.aborted) loading = false;
     }
@@ -52,7 +55,7 @@
       copied = true;
       window.setTimeout(() => copied = false, 1800);
     } catch {
-      error = 'Could not copy the checksum. Select and copy it instead.';
+      error = text['dialog.copyFailed'];
     }
   }
 
@@ -69,19 +72,19 @@
 <dialog class="action-dialog checksum-dialog" bind:this={dialogElement} oncancel={(event) => { event.preventDefault(); close(); }}>
   <div class="dialog-topline">
     <div class="dialog-symbol" aria-hidden="true">#</div>
-    <button type="button" class="icon-button dialog-close" aria-label="Close checksum dialog" onclick={close}>×</button>
+    <button type="button" class="icon-button dialog-close" aria-label={text['dialog.closeChecksum']} onclick={close}>×</button>
   </div>
-  <h2>SHA-256 checksum</h2>
+  <h2>{text['checksum.title']}</h2>
   <p class="dialog-description">{entry.name}</p>
   {#if loading}
-    <p class="field-help" role="status" aria-live="polite">Calculating checksum…</p>
+    <p class="field-help" role="status" aria-live="polite">{text['checksum.calculating']}</p>
   {:else if result}
-    <label class="field-label" for="sha256-value">SHA-256</label>
-    <textarea id="sha256-value" class="text-field checksum-value" readonly rows="3" value={result.sha256} aria-label={`SHA-256 checksum for ${entry.name}`}></textarea>
+    <label class="field-label" for="sha256-value">{text['dialog.sha256']}</label>
+    <textarea id="sha256-value" class="text-field checksum-value" readonly rows="3" value={result.sha256} aria-label={`${text['checksum.title']} · ${entry.name}`}></textarea>
     <p class="field-help">{formatBytes(result.bytes)}</p>
     <div class="dialog-actions">
-      <button type="button" class="button button-secondary" onclick={close}>Close</button>
-      <button type="button" class="button button-primary" onclick={copyChecksum}>{copied ? 'Copied' : 'Copy checksum'}</button>
+      <button type="button" class="button button-secondary" onclick={close}>{text['common.close']}</button>
+      <button type="button" class="button button-primary" onclick={copyChecksum}>{copied ? text['common.copied'] : text['dialog.copyChecksum']}</button>
     </div>
   {/if}
   {#if error}<p class="form-errors" role="alert">{error}</p>{/if}

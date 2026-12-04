@@ -17,8 +17,10 @@ async-tar = { version = "0.6.1", default-features = false, features = ["runtime-
 async_zip = { version = "=0.0.19", default-features = false, features = ["tokio", "deflate"] }
 futures-lite = "2.7"
 laravel = { package = "laravel-rust", version = "=0.1.6", features = ["database-postgres"] }
+laravel-custom-oidc-provider = { path = "../../lib/laravel-custom-oidc-provider" }
 serde = { workspace = true, features = ["derive"] }
 serde_json = "1"
+toml = "0.9"
 sha2 = { workspace = true }
 url = "2"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util"] }
@@ -28,3 +30,6 @@ tracing = "0.1"
 
 [features]
 default = []
+
+[dev-dependencies]
+laravel-custom-oidc-provider = { path = "../../lib/laravel-custom-oidc-provider", features = ["test-support"] }

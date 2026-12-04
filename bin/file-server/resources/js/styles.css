@@ -190,6 +190,24 @@ h1 { margin: 0; color: var(--ink); font-size: 31px; font-weight: 700; letter-spa
 .admin-empty-state { padding: 32px; text-align: center; }
 .admin-empty-state h2 { margin: 0; color: #34425a; font-size: 16px; }
 .admin-empty-state p { color: #8692a5; font-size: 12px; }
+
+/* Hebrew is the RTL locale. Keep file columns and menus aligned to the reading direction. */
+:root[dir="rtl"] .file-table { text-align: right; }
+:root[dir="rtl"] .file-table thead th:first-child,
+:root[dir="rtl"] .file-table tbody td:first-child { padding-right: 21px; padding-left: 16px; }
+:root[dir="rtl"] .file-table thead th:first-child { border-top-left-radius: 0; border-top-right-radius: 12px; }
+:root[dir="rtl"] .file-table thead th:last-child { padding-right: 16px; padding-left: 18px; border-top-right-radius: 0; border-top-left-radius: 12px; }
+:root[dir="rtl"] .file-size,
+:root[dir="rtl"] .actions-cell { text-align: left; }
+:root[dir="rtl"] .row-action-menu { right: auto; left: 0; }
+:root[dir="rtl"] .row-action-menu button,
+:root[dir="rtl"] .row-action-menu a { text-align: right; }
+:root[dir="rtl"] .file-view-controls span { margin-right: 0; margin-left: 6px; }
+:root[dir="rtl"] .access-fieldset legend { padding-right: 0; padding-left: 10px; }
+:root[dir="rtl"] .file-list-controls,
+:root[dir="rtl"] .location-toolbar,
+:root[dir="rtl"] .workspace-heading { direction: rtl; }
+
 .preview-dialog { display: flex; width: min(calc(100vw - 32px), 1000px); height: min(82vh, 780px); max-width: none; max-height: none; flex-direction: column; }
 .preview-dialog::backdrop { background: rgb(20 30 47 / 48%); backdrop-filter: blur(3px); }
 .preview-dialog .dialog-topline { flex: 0 0 auto; margin-bottom: 14px; }

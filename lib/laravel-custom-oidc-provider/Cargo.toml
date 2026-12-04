@@ -17,3 +17,10 @@ url = "2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
+chrono = "0.4"
+rsa = "0.9"
+rand = "0.8"
+
+[features]
+default = []
+test-support = []

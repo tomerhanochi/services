@@ -1,6 +1,9 @@
 <script lang="ts">
   import AppHeader from '../../Components/AppHeader.svelte';
   import UserAccessRow from '../../Components/UserAccessRow.svelte';
+  import { locale, messages } from '../../i18n';
+
+  const text = $derived(messages[$locale]);
 
   type User = {
     id: number;
@@ -16,7 +19,7 @@
 </script>
 
 <svelte:head>
-  <title>User access · Files</title>
+  <title>{text['admin.userAccess']} · Files</title>
   <meta name="description" content="Manage file mount access for signed-in users." />
 </svelte:head>
 
@@ -25,22 +28,22 @@
   <main class="workspace admin-workspace">
     <div class="workspace-heading">
       <div>
-        <p class="eyebrow">Administration</p>
-        <h1>User access</h1>
-        <p class="workspace-description">Control who can browse, download, create, move, edit, and delete files.</p>
+        <p class="eyebrow">{text['admin.title']}</p>
+        <h1>{text['admin.userAccess']}</h1>
+        <p class="workspace-description">{text['admin.description']}</p>
       </div>
-      <a class="button button-secondary admin-back-link" href="/">Back to files</a>
+      <a class="button button-secondary admin-back-link" href="/">{text['admin.back']}</a>
     </div>
 
-    <section class="user-access-list" aria-label="User permissions">
+    <section class="user-access-list" aria-label={text['admin.permissions']}>
       {#if users.length}
         {#each users as managedUser (managedUser.id)}
           <UserAccessRow user={managedUser} />
         {/each}
       {:else}
-        <div class="file-card admin-empty-state"><h2>No users yet</h2><p>Users will appear here after they sign in.</p></div>
+        <div class="file-card admin-empty-state"><h2>{text['admin.noUsers']}</h2><p>{text['admin.usersAfterSignIn']}</p></div>
       {/if}
     </section>
-    <footer class="workspace-footer"><span>{users.length} {users.length === 1 ? 'user' : 'users'}</span><span>Access changes take effect on the next request</span></footer>
+    <footer class="workspace-footer"><span>{users.length} {users.length === 1 ? text['admin.user'] : text['admin.usersPlural']}</span><span>{text['admin.nextRequest']}</span></footer>
   </main>
 </div>

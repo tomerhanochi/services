@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import { Link } from '@inertiajs/svelte';
   import FileActions from './FileActions.svelte';
+  import { locale, messages } from '../i18n';
+  const text = $derived(messages[$locale]);
   type Entry = {
     name: string;
     path: string;
@@ -12,8 +14,9 @@
   type SortKey = 'name' | 'modifiedAt' | 'size';
   type Action = 'preview' | 'download' | 'checksum' | 'edit' | 'rename' | 'move' | 'copy' | 'extract' | 'delete';
 
-  let { entries, permissions, onAction, onBulkAction, onDropFiles, bulkWorking = false }: {
+  let { entries, mount, permissions, onAction, onBulkAction, onDropFiles, bulkWorking = false }: {
     entries: Entry[];
+    mount: string;
     permissions: { canBrowse: boolean; canDownload: boolean; canWrite: boolean; canCreate?: boolean; canRename?: boolean; canModify?: boolean; canDelete?: boolean };
     onAction: (action: Action, entry: Entry) => void;
     onBulkAction: (action: 'archive' | 'delete' | 'move' | 'copy', paths: string[]) => void;
@@ -35,8 +38,8 @@
     return sortDirection === 'asc' ? result : -result;
   }));
 
-  const fileHref = (entryPath: string) => `/download/${entryPath.split('/').map(encodeURIComponent).join('/')}`;
-  const directoryHref = (entryPath: string) => `/files/${entryPath.split('/').map(encodeURIComponent).join('/')}`;
+  const fileHref = (entryPath: string) => `/download/${encodeURIComponent(mount)}/${entryPath.split('/').map(encodeURIComponent).join('/')}`;
+  const directoryHref = (entryPath: string) => `/m/${encodeURIComponent(mount)}/${entryPath.split('/').map(encodeURIComponent).join('/')}`;
 
   $effect(() => {
     const visible = new Set(entries.map((entry) => entry.path));
@@ -100,7 +103,7 @@
   function formatDate(timestamp?: string) {
     if (!timestamp) return '—';
     const date = new Date(Number(timestamp) * 1000);
-    return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    return Number.isNaN(date.getTime()) ? '—' : date.toLocaleDateString($locale, { month: 'short', day: 'numeric', year: 'numeric' });
   }
   const extension = (name: string) => name.includes('.') ? name.split('.').pop()?.slice(0, 4).toUpperCase() ?? '' : '';
 
@@ -130,47 +133,47 @@
 
 {#if selectedPaths.length}
   <div class="selection-toolbar" aria-live="polite">
-    <span>{selectedPaths.length} selected</span>
+    <span>{text['files.selected'].replace('{count}', String(selectedPaths.length))}</span>
     <div class="selection-actions">
-      {#if permissions.canDownload}<button type="button" class="button button-secondary" disabled={bulkWorking} onclick={() => onBulkAction('archive', selectedPaths)}>{bulkWorking ? 'Working…' : 'Download archive'}</button>{/if}
-      {#if (permissions.canRename ?? permissions.canWrite) && (permissions.canCreate ?? permissions.canWrite)}<button type="button" class="button button-secondary" disabled={bulkWorking} onclick={() => onBulkAction('move', selectedPaths)}>Move selected</button>{/if}
-      {#if (permissions.canCreate ?? permissions.canWrite)}<button type="button" class="button button-secondary" disabled={bulkWorking} onclick={() => onBulkAction('copy', selectedPaths)}>Copy selected</button>{/if}
-      {#if (permissions.canDelete ?? permissions.canWrite)}<button type="button" class="button button-danger" disabled={bulkWorking} onclick={() => onBulkAction('delete', selectedPaths)}>Delete selected</button>{/if}
-      <button type="button" class="button button-secondary" disabled={bulkWorking} onclick={() => selectedPaths = []}>Clear selection</button>
+      {#if permissions.canDownload}<button type="button" class="button button-secondary" disabled={bulkWorking} onclick={() => onBulkAction('archive', selectedPaths)}>{bulkWorking ? text['files.working'] : text['files.downloadArchive']}</button>{/if}
+      {#if (permissions.canRename ?? permissions.canWrite) && (permissions.canCreate ?? permissions.canWrite)}<button type="button" class="button button-secondary" disabled={bulkWorking} onclick={() => onBulkAction('move', selectedPaths)}>{text['files.moveSelected']}</button>{/if}
+      {#if (permissions.canCreate ?? permissions.canWrite)}<button type="button" class="button button-secondary" disabled={bulkWorking} onclick={() => onBulkAction('copy', selectedPaths)}>{text['files.copySelected']}</button>{/if}
+      {#if (permissions.canDelete ?? permissions.canWrite)}<button type="button" class="button button-danger" disabled={bulkWorking} onclick={() => onBulkAction('delete', selectedPaths)}>{text['files.deleteSelected']}</button>{/if}
+      <button type="button" class="button button-secondary" disabled={bulkWorking} onclick={() => selectedPaths = []}>{text['files.clearSelection']}</button>
     </div>
   </div>
 {/if}
 
 <div class="file-list-controls">
   <div class="file-sort-controls">
-    <label for="sort-files">Sort by</label>
+    <label for="sort-files">{text['files.sortBy']}</label>
     <select id="sort-files" class="sort-select" bind:value={sortKey}>
-      <option value="name">Name</option>
-      <option value="modifiedAt">Modified</option>
-      <option value="size">Size</option>
+      <option value="name">{text['files.sortName']}</option>
+      <option value="modifiedAt">{text['files.sortModified']}</option>
+      <option value="size">{text['files.sortSize']}</option>
     </select>
-    <button type="button" class="sort-direction" aria-label={`Sort direction ${sortDirection === 'asc' ? 'ascending' : 'descending'}`} onclick={() => sortDirection = sortDirection === 'asc' ? 'desc' : 'asc'}>{sortDirection === 'asc' ? '↑' : '↓'}</button>
+    <button type="button" class="sort-direction" aria-label={text['files.direction'].replace('{direction}', sortDirection === 'asc' ? text['files.ascending'] : text['files.descending'])} onclick={() => sortDirection = sortDirection === 'asc' ? 'desc' : 'asc'}>{sortDirection === 'asc' ? '↑' : '↓'}</button>
   </div>
-  <div class="file-view-controls" role="group" aria-label="File view">
-    <span>{viewMode === 'list' ? 'List view' : 'Grid view'}</span>
-    {#if viewMode === 'grid' && entries.length}<button type="button" class="select-all-button" onclick={() => selectedPaths = entries.map((entry) => entry.path)}>Select all</button>{/if}
-    <button type="button" aria-label="List view" aria-pressed={viewMode === 'list'} aria-keyshortcuts="G" onclick={() => setViewMode('list')}>☰</button>
-    <button type="button" aria-label="Grid view" aria-pressed={viewMode === 'grid'} aria-keyshortcuts="G" onclick={() => setViewMode('grid')}>▦</button>
+  <div class="file-view-controls" role="group" aria-label={text['files.fileView']}>
+    <span>{viewMode === 'list' ? text['files.listView'] : text['files.gridView']}</span>
+    {#if viewMode === 'grid' && entries.length}<button type="button" class="select-all-button" onclick={() => selectedPaths = entries.map((entry) => entry.path)}>{text['files.selectAllShort']}</button>{/if}
+    <button type="button" aria-label={text['files.listView']} aria-pressed={viewMode === 'list'} aria-keyshortcuts="G" onclick={() => setViewMode('list')}>☰</button>
+    <button type="button" aria-label={text['files.gridView']} aria-pressed={viewMode === 'grid'} aria-keyshortcuts="G" onclick={() => setViewMode('grid')}>▦</button>
   </div>
 </div>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div class="file-card" role="application" aria-label="Files and folders" tabindex="0" ondragenter={handleDragEnter} ondragover={handleDragOver} ondragleave={handleDragLeave} ondrop={handleDrop} onkeydown={handleSelectionKeys}>
-  {#if dragActive}<div class="drop-overlay" aria-live="polite"><span aria-hidden="true">↑</span><strong>Drop files to upload</strong><small>They’ll be added to this folder.</small></div>{/if}
+<div class="file-card" role="application" aria-label={text['files.andFolders']} tabindex="0" ondragenter={handleDragEnter} ondragover={handleDragOver} ondragleave={handleDragLeave} ondrop={handleDrop} onkeydown={handleSelectionKeys}>
+  {#if dragActive}<div class="drop-overlay" aria-live="polite"><span aria-hidden="true">↑</span><strong>{text['files.dropUpload']}</strong><small>{text['files.dropHint']}</small></div>{/if}
   {#if viewMode === 'list' && sortedEntries.length}
   <table class="file-table">
     <thead>
       <tr>
-        <th scope="col" aria-sort={sortKey === 'name' ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}><span class="name-heading"><input class="selection-checkbox" type="checkbox" checked={allSelected} onchange={toggleAll} aria-label="Select all visible files and folders" />Name</span></th>
-        <th scope="col" class="date-column" aria-sort={sortKey === 'modifiedAt' ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}>Modified</th>
-        <th scope="col" class="size-column" aria-sort={sortKey === 'size' ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}>Size</th>
-        <th scope="col"><span class="sr-only">Actions</span></th>
+        <th scope="col" aria-sort={sortKey === 'name' ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}><span class="name-heading"><input class="selection-checkbox" type="checkbox" checked={allSelected} onchange={toggleAll} aria-label={text['files.selectVisible']} />{text['files.sortName']}</span></th>
+        <th scope="col" class="date-column" aria-sort={sortKey === 'modifiedAt' ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}>{text['files.sortModified']}</th>
+        <th scope="col" class="size-column" aria-sort={sortKey === 'size' ? (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none'}>{text['files.sortSize']}</th>
+        <th scope="col"><span class="sr-only">{text['files.actions']}</span></th>
       </tr>
     </thead>
     <tbody>
@@ -178,25 +181,25 @@
           <tr>
             <td>
               <div class="file-name-cell">
-              <input class="selection-checkbox" type="checkbox" checked={selectedPaths.includes(entry.path)} onchange={(event) => toggleSelection(entry.path, (event.currentTarget as HTMLInputElement).checked)} aria-label={`Select ${entry.kind} ${entry.name}`} />
+              <input class="selection-checkbox" type="checkbox" checked={selectedPaths.includes(entry.path)} onchange={(event) => toggleSelection(entry.path, (event.currentTarget as HTMLInputElement).checked)} aria-label={text['files.selectEntry'].replace('{kind}', entry.kind === 'directory' ? text['files.folder'] : text['files.file']).replace('{name}', entry.name)} />
               {#if entry.kind === 'directory'}
                 <Link class="file-link" href={directoryHref(entry.path)}>
                   <span class="file-type-icon folder-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h4l2 2h6A2.5 2.5 0 0 1 20.5 9.5v7A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5v-9Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
                   </span>
-                  <span class="file-name-wrap"><span class="file-name">{entry.name}</span><span class="file-subtitle">Folder</span></span>
+                  <span class="file-name-wrap"><span class="file-name">{entry.name}</span><span class="file-subtitle">{text['files.folder']}</span></span>
                 </Link>
               {:else if permissions.canDownload}
                 <a class="file-link" href={fileHref(entry.path)} download>
                   <span class="file-type-icon document-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none"><path d="M7 3.75h6.5L19 9.25v10A1.75 1.75 0 0 1 17.25 21h-10A1.75 1.75 0 0 1 5.5 19.25v-13.75A1.75 1.75 0 0 1 7.25 3.75Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M13 4v5.5h5.5M8.5 13h7M8.5 16h7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
                   </span>
-                  <span class="file-name-wrap"><span class="file-name">{entry.name}</span><span class="file-subtitle">{extension(entry.name) || 'File'}</span></span>
+                  <span class="file-name-wrap"><span class="file-name">{entry.name}</span><span class="file-subtitle">{extension(entry.name) || text['files.file']}</span></span>
                 </a>
               {:else}
-                <span class="file-link file-link-disabled" aria-label={`${entry.name}, download access not granted`}>
+                <span class="file-link file-link-disabled" aria-label={text['files.noDownload'].replace('{name}', entry.name)}>
                   <span class="file-type-icon document-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M7 3.75h6.5L19 9.25v10A1.75 1.75 0 0 1 17.25 21h-10A1.75 1.75 0 0 1 5.5 19.25v-13.75A1.75 1.75 0 0 1 7.25 3.75Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M13 4v5.5h5.5M8.5 13h7M8.5 16h7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
-                  <span class="file-name-wrap"><span class="file-name">{entry.name}</span><span class="file-subtitle">{extension(entry.name) || 'File'}</span></span>
+                  <span class="file-name-wrap"><span class="file-name">{entry.name}</span><span class="file-subtitle">{extension(entry.name) || text['files.file']}</span></span>
                 </span>
               {/if}
               </div>
@@ -204,41 +207,41 @@
             <td class="date-column file-date">{formatDate(entry.modifiedAt)}</td>
             <td class="size-column file-size">{entry.kind === 'directory' ? '—' : formatBytes(entry.size)}</td>
             <td class="actions-cell">
-              <FileActions {entry} {permissions} {onAction} />
+              <FileActions {entry} {mount} {permissions} {onAction} />
             </td>
           </tr>
       {/each}
     </tbody>
   </table>
   {:else if viewMode === 'grid' && sortedEntries.length}
-    <ul class="file-grid" aria-label="Files and folders">
+    <ul class="file-grid" aria-label={text['files.andFolders']}>
       {#each sortedEntries as entry (entry.path)}
         <li class="file-tile">
           <div class="file-tile-top">
-            <input class="selection-checkbox tile-selection-checkbox" type="checkbox" checked={selectedPaths.includes(entry.path)} onchange={(event) => toggleSelection(entry.path, (event.currentTarget as HTMLInputElement).checked)} aria-label={`Select ${entry.kind} ${entry.name}`} />
+            <input class="selection-checkbox tile-selection-checkbox" type="checkbox" checked={selectedPaths.includes(entry.path)} onchange={(event) => toggleSelection(entry.path, (event.currentTarget as HTMLInputElement).checked)} aria-label={text['files.selectEntry'].replace('{kind}', entry.kind === 'directory' ? text['files.folder'] : text['files.file']).replace('{name}', entry.name)} />
             {#if entry.kind === 'directory'}
-              <Link class="file-link" href={directoryHref(entry.path)} aria-label={`Open folder ${entry.name}`}>
+              <Link class="file-link" href={directoryHref(entry.path)} aria-label={text['files.openFolder'].replace('{name}', entry.name)}>
                 <span class="file-type-icon folder-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h4l2 2h6A2.5 2.5 0 0 1 20.5 9.5v7A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5v-9Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg></span>
-                <span class="file-name-wrap"><span class="file-name">{entry.name}</span><span class="file-subtitle">Folder</span></span>
+                <span class="file-name-wrap"><span class="file-name">{entry.name}</span><span class="file-subtitle">{text['files.folder']}</span></span>
               </Link>
             {:else if permissions.canDownload}
               <a class="file-link" href={fileHref(entry.path)} download>
                 <span class="file-type-icon document-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M7 3.75h6.5L19 9.25v10A1.75 1.75 0 0 1 17.25 21h-10A1.75 1.75 0 0 1 5.5 19.25v-13.75A1.75 1.75 0 0 1 7.25 3.75Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M13 4v5.5h5.5M8.5 13h7M8.5 16h7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
-                <span class="file-name-wrap"><span class="file-name">{entry.name}</span><span class="file-subtitle">{extension(entry.name) || 'File'}</span></span>
+                <span class="file-name-wrap"><span class="file-name">{entry.name}</span><span class="file-subtitle">{extension(entry.name) || text['files.file']}</span></span>
               </a>
             {:else}
-              <span class="file-link file-link-disabled" aria-label={`${entry.name}, download access not granted`}>
+              <span class="file-link file-link-disabled" aria-label={text['files.noDownload'].replace('{name}', entry.name)}>
                 <span class="file-type-icon document-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M7 3.75h6.5L19 9.25v10A1.75 1.75 0 0 1 17.25 21h-10A1.75 1.75 0 0 1 5.5 19.25v-13.75A1.75 1.75 0 0 1 7.25 3.75Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M13 4v5.5h5.5M8.5 13h7M8.5 16h7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
-                <span class="file-name-wrap"><span class="file-name">{entry.name}</span><span class="file-subtitle">{extension(entry.name) || 'File'}</span></span>
+                <span class="file-name-wrap"><span class="file-name">{entry.name}</span><span class="file-subtitle">{extension(entry.name) || text['files.file']}</span></span>
               </span>
             {/if}
-            <FileActions {entry} {permissions} {onAction} />
+            <FileActions {entry} {mount} {permissions} {onAction} />
           </div>
-          <div class="file-tile-meta"><span>{entry.kind === 'directory' ? 'Folder' : formatBytes(entry.size)}</span><span>{formatDate(entry.modifiedAt)}</span></div>
+          <div class="file-tile-meta"><span>{entry.kind === 'directory' ? text['files.folder'] : formatBytes(entry.size)}</span><span>{formatDate(entry.modifiedAt)}</span></div>
         </li>
       {/each}
     </ul>
   {:else}
-    <div class="empty-state"><span class="empty-illustration" aria-hidden="true">✦</span><h2>This folder is empty</h2><p>{(permissions.canCreate ?? permissions.canWrite) ? 'Upload a file or create a folder to get started.' : 'There are no files in this location yet.'}</p></div>
+    <div class="empty-state"><span class="empty-illustration" aria-hidden="true">✦</span><h2>{text['files.empty']}</h2><p>{(permissions.canCreate ?? permissions.canWrite) ? text['files.emptyCanCreate'] : text['files.emptyReadOnly']}</p></div>
   {/if}
 </div>

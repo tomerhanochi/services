@@ -41,7 +41,8 @@ where
 #[validate(authenticated)]
 pub(super) struct CreateFolder {
     #[validate(required)]
-    path: String,
+    mount: String,
+    path: Option<String>,
     #[validate(required)]
     name: String,
 }
@@ -49,7 +50,9 @@ pub(super) struct CreateFolder {
 #[laravel::input]
 #[validate(authenticated)]
 pub(super) struct UploadForm {
-    path: String,
+    #[validate(required)]
+    mount: String,
+    path: Option<String>,
     file: UploadedFile,
     overwrite: Option<bool>,
 }
@@ -57,7 +60,9 @@ pub(super) struct UploadForm {
 #[laravel::input]
 #[validate(authenticated)]
 pub(super) struct UploadManyForm {
-    path: String,
+    #[validate(required)]
+    mount: String,
+    path: Option<String>,
     files: Vec<UploadedFile>,
     overwrite: Option<bool>,
 }
@@ -65,7 +70,9 @@ pub(super) struct UploadManyForm {
 #[laravel::input]
 #[validate(authenticated)]
 pub(super) struct CreateFileForm {
-    path: String,
+    #[validate(required)]
+    mount: String,
+    path: Option<String>,
     name: String,
     contents: Option<String>,
     overwrite: Option<bool>,
@@ -74,6 +81,8 @@ pub(super) struct CreateFileForm {
 #[laravel::input]
 #[validate(authenticated)]
 pub(super) struct RenameForm {
+    #[validate(required)]
+    mount: String,
     #[validate(required)]
     path: String,
     #[validate(required)]
@@ -85,6 +94,8 @@ pub(super) struct RenameForm {
 #[validate(authenticated)]
 pub(super) struct TransferForm {
     #[validate(required)]
+    mount: String,
+    #[validate(required)]
     path: String,
     destination: String,
     overwrite: Option<bool>,
@@ -94,6 +105,8 @@ pub(super) struct TransferForm {
 #[validate(authenticated)]
 pub(super) struct EditForm {
     #[validate(required)]
+    mount: String,
+    #[validate(required)]
     path: String,
     contents: String,
 }
@@ -102,17 +115,17 @@ pub(super) async fn create_folder(
     user: Authenticated<User>,
     Valid(form): Valid<CreateFolder>,
 ) -> laravel::Result<Redirect> {
-    policies::authorize_create(&user).await?;
     with_mutation_lock(async {
-        let parent = checked_path(&form.path)?;
-        policies::authorize_create_path(&user, &parent).await?;
-        let directory = join_child(&form.path, &form.name)?;
-        let disk = storage::disk("files")?;
+        let current_path = form.path.as_deref().unwrap_or_default();
+        let parent = checked_path(current_path)?;
+        policies::authorize_create_path(&user, &form.mount, &parent).await?;
+        let directory = join_child(current_path, &form.name)?;
+        let disk = storage::disk(&form.mount)?;
         if disk.exists(&directory).await? {
             return Err(laravel::abort(409));
         }
         disk.make_directory(&directory).await?;
-        Ok(Redirect::to(&browse_url(&form.path)))
+        Ok(Redirect::to(&browse_url(&form.mount, current_path)))
     })
     .await
 }
@@ -121,14 +134,13 @@ pub(super) async fn upload(
     user: Authenticated<User>,
     Valid(form): Valid<UploadForm>,
 ) -> laravel::Result<Redirect> {
-    policies::authorize_create(&user).await?;
     with_mutation_lock(async {
-        let directory = checked_path(&form.path)?;
-        policies::authorize_create_path(&user, &directory).await?;
+        let directory = checked_path(form.path.as_deref().unwrap_or_default())?;
+        policies::authorize_create_path(&user, &form.mount, &directory).await?;
         let name = form.file.client_name().to_owned();
         validate_name(&name)?;
         let path = join_child(&directory, &name)?;
-        let disk = storage::disk("files")?;
+        let disk = storage::disk(&form.mount)?;
         if !directory.is_empty() && !disk.directory_exists(&directory).await? {
             return Err(laravel::abort(404));
         }
@@ -136,10 +148,13 @@ pub(super) async fn upload(
             return Err(laravel::abort(409));
         }
         if disk.exists(&path).await? {
-            policies::authorize_modify_path(&user, &path).await?;
+            policies::authorize_modify_path(&user, &form.mount, &path).await?;
         }
-        form.file.store_as(&directory, name).disk("files").await?;
-        Ok(Redirect::to(&browse_url(&directory)))
+        form.file
+            .store_as(&directory, name)
+            .disk(&form.mount)
+            .await?;
+        Ok(Redirect::to(&browse_url(&form.mount, &directory)))
     })
     .await
 }
@@ -149,12 +164,12 @@ pub(super) async fn upload_multiple(
     Valid(form): Valid<UploadManyForm>,
 ) -> laravel::Result<Redirect> {
     with_mutation_lock(async {
-        let directory = checked_path(&form.path)?;
-        policies::authorize_create_path(&user, &directory).await?;
+        let directory = checked_path(form.path.as_deref().unwrap_or_default())?;
+        policies::authorize_create_path(&user, &form.mount, &directory).await?;
         if form.files.is_empty() {
             return Err(laravel::abort(422));
         }
-        let disk = storage::disk("files")?;
+        let disk = storage::disk(&form.mount)?;
         if !directory.is_empty() && !disk.directory_exists(&directory).await? {
             return Err(laravel::abort(404));
         }
@@ -170,14 +185,14 @@ pub(super) async fn upload_multiple(
                 return Err(laravel::abort(409));
             }
             if disk.exists(&target).await? {
-                policies::authorize_modify_path(&user, &target).await?;
+                policies::authorize_modify_path(&user, &form.mount, &target).await?;
             }
             names.push(name);
         }
         for (file, name) in form.files.into_iter().zip(names) {
-            file.store_as(&directory, name).disk("files").await?;
+            file.store_as(&directory, name).disk(&form.mount).await?;
         }
-        Ok(Redirect::to(&browse_url(&directory)))
+        Ok(Redirect::to(&browse_url(&form.mount, &directory)))
     })
     .await
 }
@@ -187,12 +202,12 @@ pub(super) async fn create_file(
     Valid(form): Valid<CreateFileForm>,
 ) -> laravel::Result<Redirect> {
     with_mutation_lock(async {
-        let directory = checked_path(&form.path)?;
-        policies::authorize_create_path(&user, &directory).await?;
+        let directory = checked_path(form.path.as_deref().unwrap_or_default())?;
+        policies::authorize_create_path(&user, &form.mount, &directory).await?;
         let name = validate_name(&form.name)?;
         let target = join_child(&directory, name)?;
-        policies::authorize_create_path(&user, &target).await?;
-        let disk = storage::disk("files")?;
+        policies::authorize_create_path(&user, &form.mount, &target).await?;
+        let disk = storage::disk(&form.mount)?;
         if !directory.is_empty() && !disk.directory_exists(&directory).await? {
             return Err(laravel::abort(404));
         }
@@ -200,14 +215,14 @@ pub(super) async fn create_file(
             return Err(laravel::abort(409));
         }
         if disk.exists(&target).await? {
-            policies::authorize_modify_path(&user, &target).await?;
+            policies::authorize_modify_path(&user, &form.mount, &target).await?;
         }
         let contents = form.contents.unwrap_or_default();
         if contents.len() > 2_000_000 {
             return Err(laravel::abort(413));
         }
         disk.put(&target, contents).await?;
-        Ok(Redirect::to(&browse_url(&directory)))
+        Ok(Redirect::to(&browse_url(&form.mount, &directory)))
     })
     .await
 }
@@ -216,18 +231,17 @@ pub(super) async fn rename(
     user: Authenticated<User>,
     Valid(form): Valid<RenameForm>,
 ) -> laravel::Result<Redirect> {
-    policies::authorize_rename(&user).await?;
     with_mutation_lock(async {
         let source = checked_path(&form.path)?;
-        policies::authorize_rename_path(&user, &source).await?;
+        policies::authorize_rename_path(&user, &form.mount, &source).await?;
         let name = validate_name(&form.name)?;
         let parent = parent_path(&source);
         let destination = join_child(parent, name)?;
-        let disk = storage::disk("files")?;
+        let disk = storage::disk(&form.mount)?;
         ensure_exists(&disk, &source).await?;
         ensure_absent_or_confirm(&disk, &destination, form.overwrite == Some(true)).await?;
         if disk.exists(&destination).await? {
-            policies::authorize_delete_path(&user, &destination).await?;
+            policies::authorize_delete_path(&user, &form.mount, &destination).await?;
         }
         if is_directory(&disk, &source).await? {
             if form.overwrite == Some(true) && disk.exists(&destination).await? {
@@ -237,7 +251,7 @@ pub(super) async fn rename(
         } else {
             disk.move_to(&source, &destination).await?;
         }
-        Ok(Redirect::to(&browse_url(parent)))
+        Ok(Redirect::to(&browse_url(&form.mount, parent)))
     })
     .await
 }
@@ -248,6 +262,7 @@ pub(super) async fn move_path(
 ) -> laravel::Result<Redirect> {
     transfer(
         user,
+        form.mount,
         form.path,
         form.destination,
         form.overwrite == Some(true),
@@ -262,6 +277,7 @@ pub(super) async fn copy_path(
 ) -> laravel::Result<Redirect> {
     transfer(
         user,
+        form.mount,
         form.path,
         form.destination,
         form.overwrite == Some(true),
@@ -272,6 +288,7 @@ pub(super) async fn copy_path(
 
 async fn transfer(
     user: Authenticated<User>,
+    mount: String,
     source: String,
     destination_directory: String,
     overwrite: bool,
@@ -281,22 +298,22 @@ async fn transfer(
         let source = checked_path(&source)?;
         let destination_directory = checked_path(&destination_directory)?;
         if delete_source {
-            policies::authorize_rename_path(&user, &source).await?;
+            policies::authorize_rename_path(&user, &mount, &source).await?;
         } else {
-            policies::authorize_browse_path(&user, &source).await?;
+            policies::authorize_browse_path(&user, &mount, &source).await?;
         }
-        policies::authorize_create_path(&user, &destination_directory).await?;
+        policies::authorize_create_path(&user, &mount, &destination_directory).await?;
         let name = source
             .rsplit('/')
             .next()
             .ok_or_else(|| laravel::abort(422))?;
         validate_name(name)?;
         let destination = join_child(&destination_directory, name)?;
-        let disk = storage::disk("files")?;
+        let disk = storage::disk(&mount)?;
         ensure_exists(&disk, &source).await?;
         ensure_absent_or_confirm(&disk, &destination, overwrite).await?;
         if disk.exists(&destination).await? {
-            policies::authorize_delete_path(&user, &destination).await?;
+            policies::authorize_delete_path(&user, &mount, &destination).await?;
         }
         if is_directory(&disk, &source).await? {
             if destination.starts_with(&format!("{source}/")) {
@@ -315,26 +332,26 @@ async fn transfer(
         } else {
             disk.copy(&source, &destination).await?;
         }
-        Ok(Redirect::to(&browse_url(&destination_directory)))
+        Ok(Redirect::to(&browse_url(&mount, &destination_directory)))
     })
     .await
 }
 
 pub(super) async fn delete_path(
-    laravel::routing::Params(path): laravel::routing::Params<String>,
+    laravel::routing::Params((mount, path)): laravel::routing::Params<(String, String)>,
     user: Authenticated<User>,
 ) -> laravel::Result<Redirect> {
     with_mutation_lock(async {
         let path = checked_path(&path)?;
-        policies::authorize_delete_path(&user, &path).await?;
-        let disk = storage::disk("files")?;
+        policies::authorize_delete_path(&user, &mount, &path).await?;
+        let disk = storage::disk(&mount)?;
         ensure_exists(&disk, &path).await?;
         if is_directory(&disk, &path).await? {
             disk.delete_directory(&path).await?;
         } else {
             disk.delete(&path).await?;
         }
-        Ok(Redirect::to(&browse_url(parent_path(&path))))
+        Ok(Redirect::to(&browse_url(&mount, parent_path(&path))))
     })
     .await
 }
@@ -345,8 +362,8 @@ pub(super) async fn edit_text(
 ) -> laravel::Result<Redirect> {
     with_mutation_lock(async {
         let path = checked_path(&form.path)?;
-        policies::authorize_modify_path(&user, &path).await?;
-        let disk = storage::disk("files")?;
+        policies::authorize_modify_path(&user, &form.mount, &path).await?;
+        let disk = storage::disk(&form.mount)?;
         ensure_exists(&disk, &path).await?;
         if is_directory(&disk, &path).await? {
             return Err(laravel::abort(422));
@@ -355,7 +372,7 @@ pub(super) async fn edit_text(
             return Err(laravel::abort(413));
         }
         disk.put(&path, form.contents).await?;
-        Ok(Redirect::to(&browse_url(parent_path(&path))))
+        Ok(Redirect::to(&browse_url(&form.mount, parent_path(&path))))
     })
     .await
 }

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { locale, messages } from '../i18n';
+
+  const text = $derived(messages[$locale]);
   import { Link } from '@inertiajs/svelte';
 
   type Breadcrumb = { label: string; path: string };
@@ -9,7 +12,7 @@
   ).join('/');
 </script>
 
-<nav class="breadcrumbs" aria-label="Breadcrumb">
+<nav class="breadcrumbs" aria-label={text['dialog.breadcrumb']}>
   {#each breadcrumbs as crumb, index (crumb.path)}
     {#if index > 0}
       <span class="crumb-chevron" aria-hidden="true">

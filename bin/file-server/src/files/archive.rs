@@ -16,6 +16,8 @@ use crate::{models::User, policies};
 #[laravel::input]
 #[validate(authenticated)]
 pub(super) struct ArchiveForm {
+    #[validate(required)]
+    mount: String,
     paths: Vec<String>,
 }
 
@@ -33,6 +35,8 @@ const MAX_ENTRIES: usize = 10_000;
 #[laravel::input]
 #[validate(authenticated)]
 pub(super) struct ExtractForm {
+    #[validate(required)]
+    mount: String,
     path: String,
     destination: Option<String>,
 }
@@ -61,9 +65,9 @@ pub(super) async fn extract_archive(
     } else {
         return Err(laravel::abort(422));
     };
-    policies::authorize_download_path(&user, &source).await?;
-    reject_symlink_path(&source).await?;
-    let disk = storage::disk("files")?;
+    policies::authorize_download_path(&user, &form.mount, &source).await?;
+    reject_symlink_path(&form.mount, &source).await?;
+    let disk = storage::disk(&form.mount)?;
     let archive_size = disk.metadata(&source).await?.size;
     if archive_size > MAX_ARCHIVE_BYTES {
         return Err(laravel::abort(413));
@@ -73,8 +77,8 @@ pub(super) async fn extract_archive(
         Some(value) if !value.is_empty() => checked_path(value)?,
         _ => parent_path(&source).to_owned(),
     };
-    policies::authorize_create_path(&user, &destination).await?;
-    reject_symlink_path(&destination).await?;
+    policies::authorize_create_path(&user, &form.mount, &destination).await?;
+    reject_symlink_path(&form.mount, &destination).await?;
 
     operations::with_mutation_lock(async {
         let entries = inspect_archive(&disk, &source, format).await?;
@@ -114,11 +118,11 @@ pub(super) async fn extract_archive(
                 return Err(laravel::abort(409));
             }
             targets.insert(target.clone(), entry.directory);
-            policies::authorize_create_path(&user, &target).await?;
-            reject_symlink_path(&target).await?;
+            policies::authorize_create_path(&user, &form.mount, &target).await?;
+            reject_symlink_path(&form.mount, &target).await?;
         }
         extract_entries(&disk, &source, &destination, &entries, format).await?;
-        Ok(Redirect::to(&browse_url(&destination)))
+        Ok(Redirect::to(&browse_url(&form.mount, &destination)))
     })
     .await
 }
@@ -469,15 +473,16 @@ pub(super) async fn download_archive(
     if form.paths.is_empty() || form.paths.len() > 100 {
         return Err(laravel::abort(422));
     }
-    let disk = storage::disk("files")?;
+    let mount = form.mount.clone();
+    let disk = storage::disk(&mount)?;
     let mut sources = Vec::with_capacity(form.paths.len());
     for raw_path in form.paths {
         let path = checked_path(&raw_path)?;
         if path.is_empty() {
             return Err(laravel::abort(422));
         }
-        policies::authorize_download_path(&user, &path).await?;
-        reject_symlink_path(&path).await?;
+        policies::authorize_download_path(&user, &mount, &path).await?;
+        reject_symlink_path(&mount, &path).await?;
         let directory = disk.directory_exists(&path).await?;
         if !directory {
             disk.metadata(&path).await?;
@@ -507,7 +512,7 @@ pub(super) async fn download_archive(
                     let mut directories = archive_disk.all_directories(&source.path);
                     while let Some(item) = directories.next().await {
                         let path = item?;
-                        reject_symlink_path(&path).await?;
+                        reject_symlink_path(&mount, &path).await?;
                         let relative = path
                             .strip_prefix(&source.path)
                             .unwrap_or("")
@@ -523,7 +528,7 @@ pub(super) async fn download_archive(
                     let mut files = archive_disk.all_files(&source.path);
                     while let Some(item) = files.next().await {
                         let path = item?;
-                        reject_symlink_path(&path).await?;
+                        reject_symlink_path(&mount, &path).await?;
                         let relative = path
                             .strip_prefix(&source.path)
                             .unwrap_or("")

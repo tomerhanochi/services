@@ -37,11 +37,12 @@ pub(super) fn parent_path(path: &str) -> &str {
         .unwrap_or("")
 }
 
-pub(super) fn browse_url(path: &str) -> String {
+pub(super) fn browse_url(mount: &str, path: &str) -> String {
+    let base = format!("/m/{mount}");
     if path.is_empty() {
-        "/".into()
+        base
     } else {
-        format!("/files/{path}")
+        format!("{base}/{path}")
     }
 }
 

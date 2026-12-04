@@ -57,7 +57,7 @@ The multi-stage [Containerfile](../../container/Containerfile) builds Vite asset
 
 ```sh
 FILE_SERVER_TEST_DATABASE_URL=postgres://USER:PASSWORD@localhost:5432/file_server_test \
-  cargo test -p file-server -- --ignored
+  cargo test -p file-server -- --ignored --test-threads=1
 ```
 
 Never point ignored integration tests at production data; they create and remove test users, grants, and files.

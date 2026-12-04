@@ -1,191 +1,116 @@
-use crate::models::User;
-use laravel::auth::Authorizable;
-
-struct FilesPolicy;
+//! Laravel authorization policies backed by GitOps-defined roles and verified SSO roles.
+use crate::{
+    gitops::{self, Grant},
+    models::User,
+};
+use laravel::auth::{Authenticated, Authorizable};
+use std::collections::BTreeSet;
 
 struct AdminPolicy;
-
 #[laravel::auth::policy]
 impl AdminPolicy {
-    pub fn manage_users(user: &User) -> bool {
-        user.is_admin
+    pub async fn manage_users(user: &User) -> laravel::Result<bool> {
+        let roles = app_roles(user.id).await?;
+        Ok(roles
+            .iter()
+            .any(|name| gitops::config().roles.get(name).is_some_and(|r| r.admin)))
     }
 }
 
-pub async fn authorize_admin(user: &laravel::auth::Authenticated<User>) -> laravel::Result<()> {
+pub async fn authorize_admin(user: &Authenticated<User>) -> laravel::Result<()> {
     user.authorize(AdminPolicy::manage_users, ()).await
 }
 
-#[laravel::auth::policy]
-impl FilesPolicy {
-    pub async fn browse(user: &User) -> laravel::Result<bool> {
-        let user_id = user.id;
-        Ok(laravel::db::query!("SELECT EXISTS (SELECT 1 FROM user_mount_access WHERE user_id = {user_id} AND mount_name = 'Files' AND can_browse) AS allowed")
-            .select_one_as::<bool>().await?.unwrap_or(false))
+async fn app_roles(user_id: i64) -> laravel::Result<BTreeSet<String>> {
+    let role_claim = &gitops::config().oidc_roles.claim;
+    let roles = laravel::db::query!("SELECT role FROM file_server_user_roles WHERE user_id = {user_id} AND role_claim = {role_claim}")
+        .select_as::<String>().await?.into_iter().collect();
+    Ok(gitops::config().map_provider_roles(&roles))
+}
+
+async fn grants(user: &Authenticated<User>, mount: &str) -> laravel::Result<Grant> {
+    if !gitops::config().mounts.contains_key(mount) {
+        return Err(laravel::abort(404));
     }
-
-    pub async fn download(user: &User) -> laravel::Result<bool> {
-        let user_id = user.id;
-        Ok(laravel::db::query!("SELECT EXISTS (SELECT 1 FROM user_mount_access WHERE user_id = {user_id} AND mount_name = 'Files' AND can_download) AS allowed")
-            .select_one_as::<bool>().await?.unwrap_or(false))
+    let mut result = Grant::default();
+    for role in app_roles(user.id).await? {
+        if let Some(grant) = gitops::config()
+            .roles
+            .get(&role)
+            .and_then(|role| role.mounts.get(mount))
+        {
+            result.browse |= grant.browse;
+            result.download |= grant.download;
+            result.create |= grant.create;
+            result.rename |= grant.rename;
+            result.modify |= grant.modify;
+            result.delete |= grant.delete;
+        }
     }
+    Ok(result)
+}
 
-    pub async fn write(user: &User) -> laravel::Result<bool> {
-        let user_id = user.id;
-        Ok(laravel::db::query!("SELECT EXISTS (SELECT 1 FROM user_mount_access WHERE user_id = {user_id} AND mount_name = 'Files' AND can_write) AS allowed")
-            .select_one_as::<bool>().await?.unwrap_or(false))
+pub async fn accessible_mounts(user: &Authenticated<User>) -> laravel::Result<Vec<String>> {
+    let mut result = Vec::new();
+    for name in gitops::config().mounts.keys() {
+        if grants(user, name).await?.browse {
+            result.push(name.clone());
+        }
     }
+    Ok(result)
+}
 
-    pub async fn create(user: &User) -> laravel::Result<bool> {
-        let user_id = user.id;
-        Ok(laravel::db::query!("SELECT EXISTS (SELECT 1 FROM user_mount_access WHERE user_id = {user_id} AND mount_name = 'Files' AND can_create) AS allowed")
-            .select_one_as::<bool>().await?.unwrap_or(false))
+pub async fn mount_path_prefix(user: &Authenticated<User>, mount: &str) -> laravel::Result<String> {
+    if !grants(user, mount).await?.browse {
+        return Err(laravel::abort(404));
     }
+    Ok(String::new())
+}
 
-    pub async fn rename(user: &User) -> laravel::Result<bool> {
-        let user_id = user.id;
-        Ok(laravel::db::query!("SELECT EXISTS (SELECT 1 FROM user_mount_access WHERE user_id = {user_id} AND mount_name = 'Files' AND can_rename) AS allowed")
-            .select_one_as::<bool>().await?.unwrap_or(false))
+async fn require(
+    user: &Authenticated<User>,
+    mount: &str,
+    path: &str,
+    allowed: impl FnOnce(Grant) -> bool,
+) -> laravel::Result<()> {
+    if !allowed(grants(user, mount).await?) {
+        return Err(laravel::abort(404));
     }
-
-    pub async fn modify(user: &User) -> laravel::Result<bool> {
-        let user_id = user.id;
-        Ok(laravel::db::query!("SELECT EXISTS (SELECT 1 FROM user_mount_access WHERE user_id = {user_id} AND mount_name = 'Files' AND can_modify) AS allowed")
-            .select_one_as::<bool>().await?.unwrap_or(false))
-    }
-
-    pub async fn delete(user: &User) -> laravel::Result<bool> {
-        let user_id = user.id;
-        Ok(laravel::db::query!("SELECT EXISTS (SELECT 1 FROM user_mount_access WHERE user_id = {user_id} AND mount_name = 'Files' AND can_delete) AS allowed")
-            .select_one_as::<bool>().await?.unwrap_or(false))
-    }
+    crate::files::reject_symlink_path(mount, path).await
 }
 
-pub async fn authorize_browse(user: &laravel::auth::Authenticated<User>) -> laravel::Result<()> {
-    user.authorize(FilesPolicy::browse, ()).await
+macro_rules! path_permission {
+    ($name:ident, $field:ident) => {
+        pub async fn $name(
+            user: &Authenticated<User>,
+            mount: &str,
+            path: &str,
+        ) -> laravel::Result<()> {
+            require(user, mount, path, |g| g.$field).await
+        }
+    };
 }
+path_permission!(authorize_browse_path, browse);
+path_permission!(authorize_download_path, download);
+path_permission!(authorize_create_path, create);
+path_permission!(authorize_rename_path, rename);
+path_permission!(authorize_modify_path, modify);
+path_permission!(authorize_delete_path, delete);
 
-pub async fn mount_path_prefix(
-    user: &laravel::auth::Authenticated<User>,
-) -> laravel::Result<String> {
-    let user_id = user.id;
-    Ok(laravel::db::query!("SELECT path_prefix FROM user_mount_access WHERE user_id = {user_id} AND mount_name = 'Files'")
-        .select_one_as::<String>().await?.unwrap_or_default())
+macro_rules! can_permission {
+    ($name:ident, $field:ident) => {
+        pub async fn $name(user: &Authenticated<User>, mount: &str) -> laravel::Result<bool> {
+            Ok(grants(user, mount).await?.$field)
+        }
+    };
 }
+can_permission!(can_download, download);
+can_permission!(can_create, create);
+can_permission!(can_rename, rename);
+can_permission!(can_modify, modify);
+can_permission!(can_delete, delete);
 
-pub async fn authorize_browse_path(
-    user: &laravel::auth::Authenticated<User>,
-    path: &str,
-) -> laravel::Result<()> {
-    authorize_browse(user).await?;
-    authorize_path(user, path).await
-}
-
-pub async fn authorize_download(user: &laravel::auth::Authenticated<User>) -> laravel::Result<()> {
-    user.authorize(FilesPolicy::download, ()).await
-}
-
-pub async fn authorize_download_path(
-    user: &laravel::auth::Authenticated<User>,
-    path: &str,
-) -> laravel::Result<()> {
-    authorize_download(user).await?;
-    authorize_path(user, path).await
-}
-
-pub async fn authorize_write(user: &laravel::auth::Authenticated<User>) -> laravel::Result<()> {
-    user.authorize(FilesPolicy::write, ()).await
-}
-
-pub async fn authorize_create(user: &laravel::auth::Authenticated<User>) -> laravel::Result<()> {
-    user.authorize(FilesPolicy::create, ()).await
-}
-
-pub async fn authorize_rename(user: &laravel::auth::Authenticated<User>) -> laravel::Result<()> {
-    user.authorize(FilesPolicy::rename, ()).await
-}
-
-pub async fn authorize_modify(user: &laravel::auth::Authenticated<User>) -> laravel::Result<()> {
-    user.authorize(FilesPolicy::modify, ()).await
-}
-
-pub async fn authorize_delete(user: &laravel::auth::Authenticated<User>) -> laravel::Result<()> {
-    user.authorize(FilesPolicy::delete, ()).await
-}
-
-pub async fn authorize_write_path(
-    user: &laravel::auth::Authenticated<User>,
-    path: &str,
-) -> laravel::Result<()> {
-    authorize_write(user).await?;
-    authorize_path(user, path).await
-}
-
-pub async fn authorize_create_path(
-    user: &laravel::auth::Authenticated<User>,
-    path: &str,
-) -> laravel::Result<()> {
-    authorize_create(user).await?;
-    authorize_path(user, path).await
-}
-
-pub async fn authorize_rename_path(
-    user: &laravel::auth::Authenticated<User>,
-    path: &str,
-) -> laravel::Result<()> {
-    authorize_rename(user).await?;
-    authorize_path(user, path).await
-}
-
-pub async fn authorize_modify_path(
-    user: &laravel::auth::Authenticated<User>,
-    path: &str,
-) -> laravel::Result<()> {
-    authorize_modify(user).await?;
-    authorize_path(user, path).await
-}
-
-pub async fn authorize_delete_path(
-    user: &laravel::auth::Authenticated<User>,
-    path: &str,
-) -> laravel::Result<()> {
-    authorize_delete(user).await?;
-    authorize_path(user, path).await
-}
-
-async fn authorize_path(
-    user: &laravel::auth::Authenticated<User>,
-    path: &str,
-) -> laravel::Result<()> {
-    crate::files::reject_symlink_path(path).await?;
-    let prefix = mount_path_prefix(user).await?;
-    if prefix.is_empty() || path == prefix || path.starts_with(&format!("{prefix}/")) {
-        Ok(())
-    } else {
-        Err(laravel::abort(404))
-    }
-}
-
-pub async fn can_write(user: &laravel::auth::Authenticated<User>) -> laravel::Result<bool> {
-    Ok(can_create(user).await?
-        || can_rename(user).await?
-        || can_modify(user).await?
-        || can_delete(user).await?)
-}
-
-pub async fn can_create(user: &laravel::auth::Authenticated<User>) -> laravel::Result<bool> {
-    user.can(FilesPolicy::create, ()).await
-}
-pub async fn can_rename(user: &laravel::auth::Authenticated<User>) -> laravel::Result<bool> {
-    user.can(FilesPolicy::rename, ()).await
-}
-pub async fn can_modify(user: &laravel::auth::Authenticated<User>) -> laravel::Result<bool> {
-    user.can(FilesPolicy::modify, ()).await
-}
-pub async fn can_delete(user: &laravel::auth::Authenticated<User>) -> laravel::Result<bool> {
-    user.can(FilesPolicy::delete, ()).await
-}
-
-pub async fn can_download(user: &laravel::auth::Authenticated<User>) -> laravel::Result<bool> {
-    user.can(FilesPolicy::download, ()).await
+pub async fn can_write(user: &Authenticated<User>, mount: &str) -> laravel::Result<bool> {
+    let grant = grants(user, mount).await?;
+    Ok(grant.create || grant.rename || grant.modify || grant.delete)
 }

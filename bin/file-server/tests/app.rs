@@ -1,10 +1,6 @@
 use file_server::configure;
-use laravel::{
-    Application,
-    auth::social::{self, Provider},
-    model::create,
-    testing::prelude::*,
-};
+use laravel::{Application, model::create, testing::prelude::*};
+use laravel_custom_oidc_provider::{OidcConfig, OidcProvider};
 use std::{
     fs,
     path::PathBuf,
@@ -22,7 +18,25 @@ fn test_app() -> Application {
             ("OIDC_CLIENT_SECRET", ""),
             ("OIDC_REDIRECT_URI", ""),
             ("SESSION_DRIVER", "memory"),
+            (
+                "FILE_SERVER_CONFIG",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/file-server.toml"
+                ),
+            ),
         ])
+        .with_services(|services| {
+            let config = OidcConfig::new(
+                "https://identity.example/",
+                "files-test",
+                "https://files.example/auth/oidc/callback",
+            );
+            services.instance(
+                OidcProvider::from_test_metadata(config, "https://identity.test/authorize")
+                    .expect("static OIDC test metadata"),
+            );
+        })
         .create()
 }
 
@@ -41,19 +55,45 @@ fn postgres_test_app() -> Application {
             ("DATABASE_URL", database_url.as_str()),
             ("SESSION_DRIVER", "memory"),
             ("FILE_SERVER_ROOT", root.to_str().expect("UTF-8 temp path")),
+            (
+                "FILE_SERVER_CONFIG",
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/file-server.toml"
+                ),
+            ),
             ("OIDC_CLIENT_ID", ""),
             ("OIDC_CLIENT_SECRET", ""),
             ("OIDC_REDIRECT_URI", ""),
         ])
+        .with_services(|services| {
+            let config = OidcConfig::new(
+                "https://identity.example/",
+                "files-test",
+                "https://files.example/auth/oidc/callback",
+            );
+            services.instance(
+                OidcProvider::from_test_metadata(config, "https://identity.test/authorize")
+                    .expect("static OIDC test metadata"),
+            );
+        })
         .refresh_database()
         .create()
 }
 
 fn test_file_root() -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "laravel-rust-fileserver-test-{}",
-        std::process::id()
-    ))
+    PathBuf::from("/tmp/file-server-test-documents")
+}
+
+fn test_photo_root() -> PathBuf {
+    PathBuf::from("/tmp/file-server-test-photos")
+}
+
+fn reset_test_mounts() {
+    for root in [test_file_root(), test_photo_root()] {
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create clean test mount");
+    }
 }
 
 async fn write_tar(path: &std::path::Path, entries: &[(&str, &[u8])]) {
@@ -215,6 +255,13 @@ fn patch_tar_entry_path(path: &std::path::Path, original: &str, replacement: &st
 }
 
 async fn seed_user(app: &Application, allow: bool) -> file_server::models::User {
+    seed_user_with_provider_role(app, allow.then_some("test-editors")).await
+}
+
+async fn seed_user_with_provider_role(
+    app: &Application,
+    role: Option<&str>,
+) -> file_server::models::User {
     app.scope(async || {
         let user = create!(file_server::models::User {
             issuer: "https://identity.example/",
@@ -225,12 +272,14 @@ async fn seed_user(app: &Application, allow: bool) -> file_server::models::User 
         })
         .await
         .expect("insert test user");
-        let user_id = user.id;
-        let grant = allow;
-        laravel::db::query!("INSERT INTO user_mount_access (user_id, mount_name, can_browse, can_download, can_write, can_create, can_rename, can_modify, can_delete, created_at, updated_at) VALUES ({user_id}, 'Files', {grant}, {grant}, {grant}, {grant}, {grant}, {grant}, {grant}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)")
-            .insert()
-            .await
-            .expect("insert test mount grant");
+        if let Some(role) = role {
+            let user_id = user.id;
+            let role_claim = "groups";
+            laravel::db::query!("INSERT INTO file_server_user_roles (user_id, role, role_claim) VALUES ({user_id}, {role}, {role_claim})")
+                .insert()
+                .await
+                .expect("assign configured test role");
+        }
         user
     })
     .await
@@ -240,9 +289,9 @@ async fn seed_user(app: &Application, allow: bool) -> file_server::models::User 
 async fn anonymous_file_routes_require_authentication(app: Application) {
     for path in [
         "/",
-        "/files/folder",
-        "/download/folder/file.txt",
-        "/checksum/folder/file.txt",
+        "/m/documents/folder",
+        "/download/documents/folder/file.txt",
+        "/checksum/documents/folder/file.txt",
     ] {
         app.get(path)
             .header("accept", "application/json")
@@ -252,34 +301,34 @@ async fn anonymous_file_routes_require_authentication(app: Application) {
 }
 
 #[laravel::test(app = test_app)]
-async fn login_starts_the_registered_oidc_provider_flow(app: Application) {
-    let provider = Provider::new("oidc");
-    let fake = social::fake();
-
+async fn login_redirects_directly_to_the_configured_oidc_authorization_endpoint(app: Application) {
     app.get("/login")
         .await
-        .assert_redirect_to("https://social.fake/oidc/authorize");
-    fake.assert_redirected(provider);
+        .assert_redirect_contains("https://identity.test/authorize");
 }
 
 #[laravel::test(app = test_app)]
-async fn login_fails_closed_without_provider_credentials(app: Application) {
-    app.get("/login").await.assert_not_found();
+async fn anonymous_browser_request_redirects_to_oidc_without_a_login_page(app: Application) {
+    app.get("/")
+        .follow_redirects()
+        .await
+        .assert_redirect_contains("https://identity.test/authorize");
 }
 
 #[laravel::test(app = postgres_test_app)]
 #[ignore = "requires FILE_SERVER_TEST_DATABASE_URL pointing to disposable PostgreSQL"]
 async fn mount_policy_denies_by_default_and_allows_granted_listing_and_download(app: Application) {
+    reset_test_mounts();
     let denied = seed_user(&app, false).await;
-    app.get("/").acting_as(&denied).await.assert_forbidden();
-    app.get("/download/policy.txt")
+    app.get("/").acting_as(&denied).await.assert_not_found();
+    app.get("/download/documents/policy.txt")
         .acting_as(&denied)
         .await
-        .assert_forbidden();
-    app.get("/checksum/policy.txt")
+        .assert_not_found();
+    app.get("/checksum/documents/policy.txt")
         .acting_as(&denied)
         .await
-        .assert_forbidden();
+        .assert_not_found();
 
     let allowed = seed_user(&app, true).await;
     let root = test_file_root();
@@ -295,12 +344,15 @@ async fn mount_policy_denies_by_default_and_allows_granted_listing_and_download(
         .await
         .assert_ok()
         .assert_see("policy.txt");
-    app.get("/download/policy.txt")
+    app.get("/download/documents/policy.txt")
         .acting_as(&allowed)
         .await
         .assert_ok()
         .assert_see("policy test");
-    let checksum = app.get("/checksum/policy.txt").acting_as(&allowed).await;
+    let checksum = app
+        .get("/checksum/documents/policy.txt")
+        .acting_as(&allowed)
+        .await;
     checksum.assert_ok();
     assert_eq!(checksum.json()["path"], "policy.txt");
     assert_eq!(checksum.json()["bytes"], 11);
@@ -308,7 +360,7 @@ async fn mount_policy_denies_by_default_and_allows_granted_listing_and_download(
     let archive = app
         .post("/archive")
         .acting_as(&allowed)
-        .json(serde_json::json!({ "paths": ["policy.txt", "empty-dir"] }))
+        .json(serde_json::json!({ "mount": "documents", "paths": ["policy.txt", "empty-dir"] }))
         .await;
     archive
         .assert_ok()
@@ -319,12 +371,12 @@ async fn mount_policy_denies_by_default_and_allows_granted_listing_and_download(
 
     app.post("/files/copy")
         .acting_as(&allowed)
-        .json(serde_json::json!({ "path": "source.txt", "destination": "destination" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "source.txt", "destination": "destination" }))
         .await
         .assert_conflict();
     app.post("/files/copy")
         .acting_as(&allowed)
-        .json(serde_json::json!({ "path": "source.txt", "destination": "destination", "overwrite": true }))
+        .json(serde_json::json!({ "mount": "documents", "path": "source.txt", "destination": "destination", "overwrite": true }))
         .await
         .assert_redirect();
     assert_eq!(
@@ -335,155 +387,87 @@ async fn mount_policy_denies_by_default_and_allows_granted_listing_and_download(
 
 #[laravel::test(app = postgres_test_app)]
 #[ignore = "requires FILE_SERVER_TEST_DATABASE_URL pointing to disposable PostgreSQL"]
-async fn admin_can_manage_grants_but_cannot_demote_themselves(app: Application) {
-    let mut admin = seed_user(&app, false).await;
-    let admin_id = admin.id;
-    app.scope(async || {
-        let is_admin = true;
-        laravel::db::query!("UPDATE users SET is_admin = {is_admin} WHERE id = {admin_id}")
-            .update()
-            .await
-            .expect("promote test admin");
-    })
-    .await;
-    admin.is_admin = true;
-    let target = seed_user(&app, false).await;
+async fn named_mounts_list_and_mutate_only_the_selected_storage_root(app: Application) {
+    reset_test_mounts();
+    let user = seed_user(&app, true).await;
+    let documents = test_file_root();
+    let photos = test_photo_root();
+    let _ = fs::remove_dir_all(&documents);
+    let _ = fs::remove_dir_all(&photos);
+    fs::create_dir_all(&documents).expect("create documents mount");
+    fs::create_dir_all(&photos).expect("create photos mount");
+    fs::write(documents.join("same-name.txt"), "document contents")
+        .expect("write documents fixture");
+    fs::write(photos.join("same-name.txt"), "photo contents").expect("write photos fixture");
 
-    app.get("/admin/users")
-        .acting_as(&target)
+    let documents_page = app.get("/m/documents").acting_as(&user).await;
+    documents_page.assert_ok().assert_see("same-name.txt");
+    let photos_page = app.get("/m/photos").acting_as(&user).await;
+    photos_page.assert_ok().assert_see("same-name.txt");
+
+    app.get("/download/documents/same-name.txt")
+        .acting_as(&user)
         .await
-        .assert_forbidden();
-
-    let page = app.get("/admin/users").acting_as(&admin).await;
-    page.assert_ok().assert_see(&target.name);
-    let inertia_page = page.assert_inertia();
-    inertia_page.component("Admin/Users").has_count("users", 2);
-    let target_props = inertia_page
-        .prop("users")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|rows| rows.iter().find(|row| row["id"] == target.id))
-        .expect("target user in Inertia props");
-    assert_eq!(target_props["access"]["canWrite"], false);
-    assert_eq!(target_props["access"]["pathPrefix"], "");
-
-    app.post(format!("/admin/users/{}/access", target.id))
-        .acting_as(&admin)
-        .json(serde_json::json!({
-            "canBrowse": true,
-            "canDownload": true,
-            "canWrite": true,
-            "isAdmin": false,
-            "pathPrefix": "team"
-        }))
+        .assert_see("document contents");
+    app.get("/download/photos/same-name.txt")
+        .acting_as(&user)
         .await
-        .assert_redirect_to("/admin/users");
-    app.assert_database_has(
-        "user_mount_access",
-        serde_json::json!({
-            "user_id": target.id,
-            "mount_name": "Files",
-            "can_browse": true,
-            "can_download": true,
-            "can_write": true,
-            "can_create": true,
-            "can_rename": true,
-            "can_modify": true,
-            "can_delete": true,
-            "path_prefix": "team"
-        }),
-    )
-    .await;
-
-    app.post(format!("/admin/users/{}/access", target.id))
-        .acting_as(&admin)
-        .json(serde_json::json!({
-            "canBrowse": true,
-            "canDownload": true,
-            "canWrite": false,
-            "canCreate": true,
-            "canRename": false,
-            "canModify": true,
-            "canDelete": false,
-            "isAdmin": false,
-            "pathPrefix": "team"
-        }))
+        .assert_see("photo contents");
+    app.get("/m/unknown")
+        .acting_as(&user)
         .await
-        .assert_redirect_to("/admin/users");
-    app.assert_database_has(
-        "user_mount_access",
-        serde_json::json!({
-            "user_id": target.id,
-            "mount_name": "Files",
-            "can_write": true,
-            "can_create": true,
-            "can_rename": false,
-            "can_modify": true,
-            "can_delete": false
-        }),
-    )
-    .await;
+        .assert_not_found();
 
-    app.post(format!("/admin/users/{}/access", admin.id))
-        .acting_as(&admin)
-        .json(serde_json::json!({
-            "canBrowse": false,
-            "canDownload": false,
-            "canWrite": false,
-            "isAdmin": false,
-            "pathPrefix": ""
-        }))
+    app.post("/files/create-file")
+        .acting_as(&user)
+        .json(serde_json::json!({ "mount": "photos", "path": "", "name": "new.txt", "contents": "photo only" }))
         .await
-        .assert_unprocessable();
+        .assert_redirect_to("/m/photos");
+    assert_eq!(
+        fs::read_to_string(photos.join("new.txt")).expect("read photos file"),
+        "photo only"
+    );
+    assert!(!documents.join("new.txt").exists());
 }
 
 #[laravel::test(app = postgres_test_app)]
 #[ignore = "requires FILE_SERVER_TEST_DATABASE_URL pointing to disposable PostgreSQL"]
 async fn create_permission_does_not_grant_rename_modify_or_delete(app: Application) {
-    let user = seed_user(&app, false).await;
-    let user_id = user.id;
+    reset_test_mounts();
+    let user = seed_user_with_provider_role(&app, Some("test-creators")).await;
     fs::create_dir_all(test_file_root().join("base")).expect("create base folder");
-    app.scope(async || {
-        let can_browse = true;
-        let can_download = true;
-        let can_create = true;
-        let path_prefix = "base";
-        laravel::db::query!("UPDATE user_mount_access SET path_prefix = {path_prefix}, can_browse = {can_browse}, can_download = {can_download}, can_create = {can_create}, can_rename = false, can_modify = false, can_delete = false WHERE user_id = {user_id} AND mount_name = 'Files'")
-            .update()
-            .await
-            .expect("grant create permission only");
-    })
-    .await;
 
     app.post("/files/folders")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "base", "name": "created" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "base", "name": "created" }))
         .await
-        .assert_redirect_to("/files/base");
+        .assert_redirect_to("/m/documents/base");
     app.post("/files/create-file")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "base", "name": "created.txt", "contents": "content" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "base", "name": "created.txt", "contents": "content" }))
         .await
-        .assert_redirect_to("/files/base");
+        .assert_redirect_to("/m/documents/base");
 
     app.post("/files/rename")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "base/created.txt", "name": "renamed.txt" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "base/created.txt", "name": "renamed.txt" }))
         .await
-        .assert_forbidden();
+        .assert_not_found();
     app.post("/files/edit")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "base/created.txt", "contents": "changed" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "base/created.txt", "contents": "changed" }))
         .await
-        .assert_forbidden();
-    app.delete("/files/base/created.txt")
+        .assert_not_found();
+    app.delete("/m/documents/base/created.txt")
         .acting_as(&user)
         .await
-        .assert_forbidden();
+        .assert_not_found();
 }
 
 #[laravel::test(app = postgres_test_app)]
 #[ignore = "requires FILE_SERVER_TEST_DATABASE_URL pointing to disposable PostgreSQL"]
 async fn tar_extraction_is_scoped_and_rejects_traversal_before_writing(app: Application) {
+    reset_test_mounts();
     let user = seed_user(&app, true).await;
     let root = test_file_root();
     fs::create_dir_all(&root).expect("create archive test root");
@@ -495,9 +479,9 @@ async fn tar_extraction_is_scoped_and_rejects_traversal_before_writing(app: Appl
 
     app.post("/extract")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "bundle.tar", "destination": "unpacked" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "bundle.tar", "destination": "unpacked" }))
         .await
-        .assert_redirect_to("/files/unpacked");
+        .assert_redirect_to("/m/documents/unpacked");
     assert_eq!(
         fs::read_to_string(root.join("unpacked/folder/hello.txt")).expect("extracted content"),
         "hello from tar"
@@ -514,7 +498,7 @@ async fn tar_extraction_is_scoped_and_rejects_traversal_before_writing(app: Appl
     patch_tar_entry_path(&root.join("malicious.tar"), "victim.txt", "../escaped.txt");
     app.post("/extract")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "malicious.tar", "destination": "malicious-out" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "malicious.tar", "destination": "malicious-out" }))
         .await
         .assert_unprocessable();
     assert!(!root.join("malicious-out/safe.txt").exists());
@@ -528,32 +512,24 @@ async fn tar_extraction_is_scoped_and_rejects_traversal_before_writing(app: Appl
     .await;
     app.post("/extract")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "symlink.tar", "destination": "symlink-out" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "symlink.tar", "destination": "symlink-out" }))
         .await
         .assert_unprocessable();
     assert!(!root.join("symlink-out/linked.txt").exists());
 
-    let read_only = seed_user(&app, false).await;
-    let read_only_id = read_only.id;
-    app.scope(async || {
-        let can_download = true;
-        laravel::db::query!("UPDATE user_mount_access SET can_download = {can_download} WHERE user_id = {read_only_id} AND mount_name = 'Files'")
-            .update()
-            .await
-            .expect("grant archive download without create");
-    })
-    .await;
+    let read_only = seed_user_with_provider_role(&app, Some("test-readers")).await;
     app.post("/extract")
         .acting_as(&read_only)
-        .json(serde_json::json!({ "path": "bundle.tar", "destination": "denied" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "bundle.tar", "destination": "denied" }))
         .await
-        .assert_forbidden();
+        .assert_not_found();
     assert!(!root.join("denied/folder/hello.txt").exists());
 }
 
 #[laravel::test(app = postgres_test_app)]
 #[ignore = "requires FILE_SERVER_TEST_DATABASE_URL pointing to disposable PostgreSQL"]
 async fn zip_extraction_streams_files_and_rejects_unsafe_entries(app: Application) {
+    reset_test_mounts();
     let user = seed_user(&app, true).await;
     let root = test_file_root();
     fs::create_dir_all(&root).expect("create ZIP test root");
@@ -564,9 +540,9 @@ async fn zip_extraction_streams_files_and_rejects_unsafe_entries(app: Applicatio
     .await;
     app.post("/extract")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "bundle.zip", "destination": "zip-unpacked" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "bundle.zip", "destination": "zip-unpacked" }))
         .await
-        .assert_redirect_to("/files/zip-unpacked");
+        .assert_redirect_to("/m/documents/zip-unpacked");
     assert_eq!(
         fs::read_to_string(root.join("zip-unpacked/folder/hello.txt"))
             .expect("extracted ZIP content"),
@@ -583,7 +559,7 @@ async fn zip_extraction_streams_files_and_rejects_unsafe_entries(app: Applicatio
     .await;
     app.post("/extract")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "traversal.zip", "destination": "zip-traversal" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "traversal.zip", "destination": "zip-traversal" }))
         .await
         .assert_unprocessable();
     assert!(!root.join("zip-traversal/safe.txt").exists());
@@ -596,7 +572,7 @@ async fn zip_extraction_streams_files_and_rejects_unsafe_entries(app: Applicatio
     .await;
     app.post("/extract")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "symlink.zip", "destination": "zip-symlink" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "symlink.zip", "destination": "zip-symlink" }))
         .await
         .assert_unprocessable();
     assert!(!root.join("zip-symlink/linked.txt").exists());
@@ -605,7 +581,7 @@ async fn zip_extraction_streams_files_and_rejects_unsafe_entries(app: Applicatio
     patch_zip_encryption_flag(&root.join("encrypted.zip"));
     app.post("/extract")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "encrypted.zip", "destination": "zip-encrypted" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "encrypted.zip", "destination": "zip-encrypted" }))
         .await
         .assert_unprocessable();
     assert!(!root.join("zip-encrypted/secret.txt").exists());
@@ -617,7 +593,7 @@ async fn zip_extraction_streams_files_and_rejects_unsafe_entries(app: Applicatio
     .await;
     app.post("/extract")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "duplicates.zip", "destination": "zip-duplicates" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "duplicates.zip", "destination": "zip-duplicates" }))
         .await
         .assert_conflict();
     assert!(!root.join("zip-duplicates/same.txt").exists());
@@ -630,7 +606,7 @@ async fn zip_extraction_streams_files_and_rejects_unsafe_entries(app: Applicatio
     );
     app.post("/extract")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "oversized.zip", "destination": "zip-oversized" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "oversized.zip", "destination": "zip-oversized" }))
         .await
         .assert_status(413);
     assert!(!root.join("zip-oversized/large.txt").exists());
@@ -639,43 +615,40 @@ async fn zip_extraction_streams_files_and_rejects_unsafe_entries(app: Applicatio
 #[cfg(unix)]
 #[laravel::test(app = postgres_test_app)]
 #[ignore = "requires FILE_SERVER_TEST_DATABASE_URL pointing to disposable PostgreSQL"]
-async fn scoped_mount_rejects_symlink_escapes_for_files_search_and_mutations(app: Application) {
+async fn named_mount_rejects_symlink_escapes_for_files_search_and_mutations(app: Application) {
     use std::os::unix::fs::symlink;
 
+    reset_test_mounts();
     let user = seed_user(&app, true).await;
-    let user_id = user.id;
-    app.scope(async || {
-        let path_prefix = "allowed";
-        laravel::db::query!("UPDATE user_mount_access SET path_prefix = {path_prefix} WHERE user_id = {user_id} AND mount_name = 'Files'")
-            .update()
-            .await
-            .expect("scope test grant to allowed folder");
-    })
-    .await;
 
     let root = test_file_root();
     let allowed = root.join("allowed");
     let external = root.with_file_name(format!("fileserver-outside-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&allowed);
+    let _ = fs::remove_dir_all(&external);
     fs::create_dir_all(&allowed).expect("create allowed folder");
     fs::create_dir_all(&external).expect("create outside folder");
     fs::write(external.join("outside-secret.txt"), "outside secret")
         .expect("write outside fixture");
     symlink(&external, allowed.join("escape")).expect("create directory symlink escape");
 
-    app.get("/files/allowed/escape")
+    app.get("/m/documents/allowed/escape")
         .acting_as(&user)
         .await
         .assert_not_found();
-    app.get("/download/allowed/escape/outside-secret.txt")
+    app.get("/download/documents/allowed/escape/outside-secret.txt")
         .acting_as(&user)
         .await
         .assert_not_found();
-    app.get("/checksum/allowed/escape/outside-secret.txt")
+    app.get("/checksum/documents/allowed/escape/outside-secret.txt")
         .acting_as(&user)
         .await
         .assert_not_found();
 
-    let search = app.get("/search?q=outside-secret").acting_as(&user).await;
+    let search = app
+        .get("/search?mount=documents&q=outside-secret")
+        .acting_as(&user)
+        .await;
     search
         .assert_ok()
         .assert_dont_see("outside-secret.txt")
@@ -683,26 +656,26 @@ async fn scoped_mount_rejects_symlink_escapes_for_files_search_and_mutations(app
 
     app.post("/files/rename")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "allowed/escape/outside-secret.txt", "name": "stolen.txt" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "allowed/escape/outside-secret.txt", "name": "stolen.txt" }))
         .await
         .assert_not_found();
     app.post("/files/move")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "allowed/escape/outside-secret.txt", "destination": "allowed" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "allowed/escape/outside-secret.txt", "destination": "allowed" }))
         .await
         .assert_not_found();
     app.post("/files/copy")
         .acting_as(&user)
-        .json(serde_json::json!({ "path": "allowed/escape/outside-secret.txt", "destination": "allowed" }))
+        .json(serde_json::json!({ "mount": "documents", "path": "allowed/escape/outside-secret.txt", "destination": "allowed" }))
         .await
         .assert_not_found();
-    app.delete("/files/allowed/escape/outside-secret.txt")
+    app.delete("/m/documents/allowed/escape/outside-secret.txt")
         .acting_as(&user)
         .await
         .assert_not_found();
     app.post("/archive")
         .acting_as(&user)
-        .json(serde_json::json!({ "paths": ["allowed/escape"] }))
+        .json(serde_json::json!({ "mount": "documents", "paths": ["allowed/escape"] }))
         .await
         .assert_not_found();
 

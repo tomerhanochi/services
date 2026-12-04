@@ -6,8 +6,10 @@
 
   type Breadcrumb = { label: string; path: string };
   type Action = 'folder' | 'create-file' | 'upload';
-  let { breadcrumbs, itemCount, canCreate, onAction }: {
+  let { breadcrumbs, mount, mounts, itemCount, canCreate, onAction }: {
     breadcrumbs: Breadcrumb[];
+    mount: { id: string; name: string };
+    mounts: string[];
     itemCount: number;
     canCreate: boolean;
     onAction: (action: Action) => void;
@@ -17,6 +19,17 @@
 <div class="location-toolbar">
   <Breadcrumbs {breadcrumbs} />
   <div class="toolbar-actions">
+    {#if mounts.length > 1}
+      <label class="mount-picker">
+        <span class="sr-only">{text['files.mount']}</span>
+        <select class="sort-select" aria-label={text['files.mount']} value={mount.id} onchange={(event) => {
+          const selected = (event.currentTarget as HTMLSelectElement).value;
+          if (selected !== mount.id) window.location.assign(`/m/${encodeURIComponent(selected)}`);
+        }}>
+          {#each mounts as mountId (mountId)}<option value={mountId}>{mountId}</option>{/each}
+        </select>
+      </label>
+    {/if}
     {#if canCreate}
       <button type="button" class="button button-secondary" onclick={() => onAction('create-file')}>{text['files.newFile']}</button>
       <button type="button" class="button button-secondary" onclick={() => onAction('folder')}>

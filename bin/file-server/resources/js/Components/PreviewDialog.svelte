@@ -1,7 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { locale, messages } from '../i18n';
+
+  const text = $derived(messages[$locale]);
   type Entry = { name: string; path: string };
-  let { entry, onClose }: { entry: Entry; onClose: () => void } = $props();
+  let { mount, entry, onClose }: { mount: string; entry: Entry; onClose: () => void } = $props();
   let dialogElement: HTMLDialogElement;
 
   const previewType = $derived.by(() => {
@@ -13,8 +16,8 @@
     if (['txt', 'md', 'markdown', 'csv', 'json', 'xml', 'yaml', 'yml', 'toml', 'log', 'ini', 'conf'].includes(extension)) return 'text';
     return 'unsupported';
   });
-  const source = $derived(`/preview/${entry.path.split('/').map(encodeURIComponent).join('/')}`);
-  const captions = $derived(`/preview/${entry.path.replace(/\.[^/.]+$/, '.vtt').split('/').map(encodeURIComponent).join('/')}`);
+  const source = $derived(`/preview/${encodeURIComponent(mount)}/${entry.path.split('/').map(encodeURIComponent).join('/')}`);
+  const captions = $derived(`/preview/${encodeURIComponent(mount)}/${entry.path.replace(/\.[^/.]+$/, '.vtt').split('/').map(encodeURIComponent).join('/')}`);
 
   onMount(() => {
     dialogElement.showModal();
@@ -29,14 +32,14 @@
 
 <dialog class="action-dialog preview-dialog" bind:this={dialogElement} oncancel={(event) => { event.preventDefault(); close(); }}>
   <div class="dialog-topline">
-    <div><p class="eyebrow">Preview</p><h2 class="preview-title">{entry.name}</h2></div>
-    <button type="button" class="icon-button dialog-close" aria-label="Close preview" onclick={close}>×</button>
+    <div><p class="eyebrow">{text['preview.title']}</p><h2 class="preview-title">{entry.name}</h2></div>
+    <button type="button" class="icon-button dialog-close" aria-label={text['dialog.previewClose']} onclick={close}>×</button>
   </div>
   <div class="preview-content">
     {#if previewType === 'image'}
       <img class="preview-image" src={source} alt={entry.name} />
     {:else if previewType === 'audio'}
-      <div class="preview-media-card"><span class="preview-media-icon" aria-hidden="true">♫</span><p>{entry.name}</p><audio controls preload="metadata" src={source}>Audio playback is not supported by this browser.</audio></div>
+      <div class="preview-media-card"><span class="preview-media-icon" aria-hidden="true">♫</span><p>{entry.name}</p><audio controls preload="metadata" src={source}>{text['preview.audioUnsupported']}</audio></div>
     {:else if previewType === 'video'}
       <video class="preview-video" controls preload="metadata" src={source}>
         <track kind="captions" src={captions} srclang="en" label="Captions (if available)" />
@@ -47,8 +50,8 @@
     {:else if previewType === 'text'}
       <iframe class="preview-frame text-preview-frame" src={source} title={`Text preview: ${entry.name}`} sandbox="" referrerpolicy="no-referrer"></iframe>
     {:else}
-      <div class="preview-unsupported"><span aria-hidden="true">⌁</span><h3>Preview is unavailable</h3><p>This file type can’t be displayed here.</p></div>
+      <div class="preview-unsupported"><span aria-hidden="true">⌁</span><h3>{text['preview.unavailable']}</h3><p>{text['preview.unsupportedType']}</p></div>
     {/if}
   </div>
-  <div class="dialog-actions"><button type="button" class="button button-secondary" onclick={close}>Close</button></div>
+  <div class="dialog-actions"><button type="button" class="button button-secondary" onclick={close}>{text['common.close']}</button></div>
 </dialog>

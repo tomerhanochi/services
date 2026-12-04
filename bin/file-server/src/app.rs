@@ -11,8 +11,6 @@ use laravel::{
     prelude::{Request, Router},
 };
 
-use crate::auth::OidcDriver;
-
 pub struct HandleInertiaRequests;
 
 impl inertia::Middleware for HandleInertiaRequests {
@@ -29,12 +27,19 @@ impl inertia::Middleware for HandleInertiaRequests {
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_config(|config, env| {
+            let config_path = env
+                .get::<String>("FILE_SERVER_CONFIG")
+                .unwrap_or_else(|| "file-server.toml".into());
+            let file_config = crate::gitops::load(std::path::Path::new(&config_path))
+                .unwrap_or_else(|error| panic!("invalid file-server configuration: {error}"));
             let mut filesystems = Filesystems::from_env(env);
-            let root = env
-                .get::<String>("FILE_SERVER_ROOT")
-                .unwrap_or_else(|| "./storage/files".into());
-            crate::files::configure_root(root.clone());
-            filesystems.add_disk("files", LocalDisk::new(root));
+            for (name, mount) in &file_config.mounts {
+                filesystems.add_disk(
+                    name,
+                    LocalDisk::new(mount.path.to_string_lossy().into_owned()),
+                );
+            }
+            crate::gitops::install(file_config).unwrap_or_else(|error| panic!("{error}"));
             config.filesystems = filesystems;
             let mut cache = Cache::from_env(env);
             if env.get::<String>("APP_ENV").as_deref() == Some("testing") {
@@ -52,12 +57,31 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_services(|services| {
             services.instance(crate::models::Users);
-            services
-                .social()
-                .extend("oidc", |_| OidcDriver::from_environment());
+            services.singleton(|_| async move {
+                let settings = crate::gitops::config().oidc.clone();
+                let mut config = laravel_custom_oidc_provider::OidcConfig::new(
+                    settings.issuer,
+                    settings.client_id,
+                    settings.redirect_uri,
+                );
+                config.client_secret = std::env::var("FILE_SERVER_OIDC_CLIENT_SECRET")
+                    .ok()
+                    .or(settings.client_secret);
+                if !settings.scopes.is_empty() {
+                    config.scopes = settings.scopes;
+                }
+                if settings.client_auth_post {
+                    config.client_auth = laravel_custom_oidc_provider::ClientAuth::RequestBody;
+                }
+                if let Some(path) = settings.ca_certificate {
+                    config.ca_certificate = Some(std::fs::read(path)?);
+                }
+                Ok(laravel_custom_oidc_provider::OidcProvider::discover(config).await?)
+            });
         })
         .with_auth(|auth, _| {
             auth.session::<crate::models::Users>();
+            auth.discover(env!("CARGO_CRATE_NAME"));
         })
         .with_middleware(|middleware, _| {
             middleware.web(|web| {
@@ -68,8 +92,7 @@ pub fn configure() -> ApplicationBuilder {
             routing.health("/healthz");
             routing.web(|route: &mut Router| {
                 crate::files::routes(route);
-                crate::admin::routes(route);
-                route.get("/checksum/{*path}", crate::checksum::show);
+                route.get("/checksum/{mount}/{*path}", crate::checksum::show);
                 route
                     .get("/login", crate::auth::login)
                     .middleware(RedirectIfAuthenticated);

@@ -10,13 +10,17 @@
   import FileToolbar from '../../Components/FileToolbar.svelte';
   import ExtractDialog from '../../Components/ExtractDialog.svelte';
   import ChecksumDialog from '../../Components/ChecksumDialog.svelte';
+  import { locale, messages } from '../../i18n';
+
+  const text = $derived(messages[$locale]);
 
   type Entry = { name: string; path: string; kind: 'directory' | 'file'; size?: number; modifiedAt?: string };
   type Action = 'folder' | 'create-file' | 'upload' | 'preview' | 'download' | 'checksum' | 'edit' | 'rename' | 'move' | 'copy' | 'extract' | 'delete';
   type DialogState = { mode: 'folder' | 'create-file' | 'upload' | 'rename' | 'move' | 'copy' | 'delete'; target?: Entry };
 
-  let { mount, path, entries, breadcrumbs, user, permissions = { canBrowse: true, canDownload: false, canWrite: false, canCreate: false, canRename: false, canModify: false, canDelete: false }, searchQuery = '', nextCursor = null, hasMore = false }: {
-    mount: { name: string };
+  let { mount, mounts = [], path, entries, breadcrumbs, user, permissions = { canBrowse: true, canDownload: false, canWrite: false, canCreate: false, canRename: false, canModify: false, canDelete: false }, searchQuery = '', nextCursor = null, hasMore = false }: {
+    mount: { id: string; name: string };
+    mounts?: string[];
     path: string;
     entries: Entry[];
     breadcrumbs: Array<{ label: string; path: string }>;
@@ -28,7 +32,7 @@
   } = $props();
 
   let displayedEntries = $state<Entry[]>(untrack(() => entries));
-  let listingIdentity = untrack(() => `${path}\u0000${searchQuery}`);
+  let listingIdentity = untrack(() => `${mount.id}\u0000${path}\u0000${searchQuery}`);
   let loadingMore = $state(false);
   let dialog = $state<DialogState | null>(null);
   let editorEntry = $state<Entry | null>(null);
@@ -42,7 +46,7 @@
   let transfer = $state<{ mode: 'move' | 'copy'; paths: string[] } | null>(null);
 
   $effect(() => {
-    const identity = `${path}\u0000${searchQuery}`;
+    const identity = `${mount.id}\u0000${path}\u0000${searchQuery}`;
     if (identity !== listingIdentity) {
       listingIdentity = identity;
       displayedEntries = entries;
@@ -61,7 +65,7 @@
       return;
     }
     if (action === 'download') {
-      window.location.assign(`/download/${entry.path.split('/').map(encodeURIComponent).join('/')}`);
+      window.location.assign(`/download/${encodeURIComponent(mount.id)}/${entry.path.split('/').map(encodeURIComponent).join('/')}`);
       return;
     }
     if (action === 'edit') {
@@ -83,18 +87,18 @@
 
   function searchFiles(value: string) {
     if (value) {
-      router.get('/search', { q: value }, { preserveState: true, preserveScroll: true });
+      router.get('/search', { mount: mount.id, q: value }, { preserveState: true, preserveScroll: true });
       return;
     }
-    const destination = path ? `/files/${path.split('/').map(encodeURIComponent).join('/')}` : '/';
+    const destination = path ? `/m/${encodeURIComponent(mount.id)}/${path.split('/').map(encodeURIComponent).join('/')}` : `/m/${encodeURIComponent(mount.id)}`;
     router.get(destination, {}, { preserveState: false });
   }
 
   function loadMore() {
     if (!nextCursor || loadingMore) return;
     loadingMore = true;
-    const url = searchQuery ? '/search' : path ? `/files/${path.split('/').map(encodeURIComponent).join('/')}` : '/';
-    const query = searchQuery ? { q: searchQuery, cursor: nextCursor } : { cursor: nextCursor };
+    const url = searchQuery ? '/search' : path ? `/m/${encodeURIComponent(mount.id)}/${path.split('/').map(encodeURIComponent).join('/')}` : `/m/${encodeURIComponent(mount.id)}`;
+    const query = searchQuery ? { mount: mount.id, q: searchQuery, cursor: nextCursor } : { cursor: nextCursor };
     router.get(url, query, {
       preserveState: true,
       preserveScroll: true,
@@ -113,7 +117,7 @@
       transfer = { mode: action, paths: [...paths] };
       return;
     }
-    if (action === 'delete' && !window.confirm(`Permanently delete ${paths.length} selected item${paths.length === 1 ? '' : 's'}?`)) return;
+    if (action === 'delete' && !window.confirm(paths.length === 1 ? text['files.deleteOne'] : text['files.deleteMany'].replace('{count}', String(paths.length)))) return;
     bulkWorking = true;
     bulkError = '';
     const csrf = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? '';
@@ -123,9 +127,9 @@
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', Accept: 'application/x-tar', 'X-CSRF-TOKEN': csrf },
-          body: JSON.stringify({ paths }),
+          body: JSON.stringify({ mount: mount.id, paths }),
         });
-        if (!response.ok) throw new Error(`Could not create archive (${response.status}).`);
+        if (!response.ok) throw new Error(text['files.archiveFailed'].replace('{status}', String(response.status)));
         const blobUrl = URL.createObjectURL(await response.blob());
         const link = document.createElement('a');
         link.href = blobUrl;
@@ -135,17 +139,17 @@
       } else {
         for (const itemPath of paths) {
           const encoded = itemPath.split('/').map(encodeURIComponent).join('/');
-          const response = await fetch(`/files/${encoded}`, {
+          const response = await fetch(`/m/${encodeURIComponent(mount.id)}/${encoded}`, {
             method: 'DELETE',
             credentials: 'same-origin',
             headers: { Accept: 'application/json', 'X-CSRF-TOKEN': csrf },
           });
-          if (!response.ok) throw new Error(`Could not delete ${itemPath} (${response.status}).`);
+          if (!response.ok) throw new Error(text['files.deleteFailed'].replace('{path}', itemPath).replace('{status}', String(response.status)));
         }
         router.reload();
       }
     } catch (cause) {
-      bulkError = cause instanceof Error ? cause.message : 'The selected action could not be completed.';
+      bulkError = cause instanceof Error ? cause.message : text['files.actionFailed'];
       if (action === 'delete') router.reload();
     } finally {
       bulkWorking = false;
@@ -174,7 +178,7 @@
   }
 
   async function collectDroppedEntry(entry: FileSystemEntry, prefix: string, files: DroppedFile[], folders: Set<string>) {
-    if (!safeSegment(entry.name)) throw new Error('A dropped item has an invalid name.');
+    if (!safeSegment(entry.name)) throw new Error(text['files.invalidDroppedName']);
     const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
     if (entry.isDirectory) {
       folders.add(relativePath);
@@ -201,7 +205,7 @@
       if (!file) continue;
       const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
       const segments = relativePath.split('/');
-      if (segments.some((segment) => !safeSegment(segment))) throw new Error('A dropped item has an invalid folder path.');
+      if (segments.some((segment) => !safeSegment(segment))) throw new Error(text['files.invalidDroppedPath']);
       files.push({ file, relativePath: segments.join('/') });
       for (let i = 1; i < segments.length; i += 1) folders.add(segments.slice(0, i).join('/'));
     }
@@ -214,7 +218,7 @@
 
     bulkWorking = true;
     bulkError = '';
-    uploadStatus = 'Preparing folders…';
+    uploadStatus = text['files.preparingFolders'];
     const csrf = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]')?.content ?? '';
     const headers = { Accept: 'application/json', 'X-CSRF-TOKEN': csrf };
     try {
@@ -225,11 +229,11 @@
         const parent = [path, ...segments].filter(Boolean).join('/');
         const response = await fetch('/files/folders', {
           method: 'POST', credentials: 'same-origin', headers: { ...headers, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: parent, name }),
+          body: JSON.stringify({ mount: mount.id, path: parent, name }),
         });
         // A 409 can mean the folder already exists. A conflicting file will be
         // caught when the server validates the destination of the upload.
-        if (!response.ok && response.status !== 409) throw new Error(`Could not create folder “${folder}” (${response.status}).`);
+        if (!response.ok && response.status !== 409) throw new Error(text['files.createFolderFailed'].replace('{folder}', folder).replace('{status}', String(response.status)));
       }
 
       const groups = new Map<string, File[]>();
@@ -238,16 +242,17 @@
         const name = segments.pop()!;
         const relativeParent = segments.join('/');
         const destination = [path, relativeParent].filter(Boolean).join('/');
-        if (item.file.name !== name) throw new Error(`Could not preserve the name of “${item.file.name}”.`);
+        if (item.file.name !== name) throw new Error(text['files.namePreserveFailed'].replace('{name}', item.file.name));
         groups.set(destination, [...(groups.get(destination) ?? []), item.file]);
       }
 
       let overwrite = false;
       let uploaded = 0;
       for (const [destination, destinationFiles] of groups) {
-        uploadStatus = `Uploading ${uploaded + 1} of ${groups.size} folders…`;
+        uploadStatus = text['files.uploadingFolderProgress'].replace('{done}', String(uploaded + 1)).replace('{total}', String(groups.size));
         const send = (replace: boolean) => {
           const data = new FormData();
+          data.append('mount', mount.id);
           data.append('path', destination);
           if (replace) data.append('overwrite', 'true');
           for (const file of destinationFiles) data.append('files[]', file, file.name);
@@ -255,18 +260,18 @@
         };
         let response = await send(overwrite);
         if (response.status === 409 && !overwrite) {
-          if (!(permissions.canModify ?? permissions.canWrite)) throw new Error('A file already exists and this account cannot replace existing files.');
-          if (!window.confirm('Some dropped files already exist. Replace conflicting files? This cannot be undone.')) throw new Error('Upload stopped. Some folders may already have been created.');
+          if (!(permissions.canModify ?? permissions.canWrite)) throw new Error(text['files.replaceNotAllowed']);
+          if (!window.confirm(text['files.replaceDropped'])) throw new Error(text['files.uploadStopped']);
           overwrite = true;
           response = await send(true);
         }
-        if (!response.ok) throw new Error(`Could not upload files into “${destination || 'Files'}” (${response.status}). Some folders or files may already have been added.`);
+        if (!response.ok) throw new Error(text['files.uploadFailed'].replace('{destination}', destination || text['app.name']).replace('{status}', String(response.status)));
         uploaded += 1;
       }
       uploadStatus = '';
       router.reload();
     } catch (cause) {
-      bulkError = cause instanceof Error ? cause.message : 'Could not upload the dropped folder.';
+      bulkError = cause instanceof Error ? cause.message : text['files.dropFolderFailed'];
       uploadStatus = '';
       router.reload();
     } finally {
@@ -279,20 +284,20 @@
     try {
       await uploadDroppedFolder(items);
     } catch (cause) {
-      bulkError = cause instanceof Error ? cause.message : 'Could not read the dropped files.';
+      bulkError = cause instanceof Error ? cause.message : text['files.dropReadFailed'];
     }
   }
 
   function finishTransfer(destination: string) {
     transfer = null;
-    const target = destination ? `/files/${destination.split('/').map(encodeURIComponent).join('/')}` : '/';
+    const target = destination ? `/m/${encodeURIComponent(mount.id)}/${destination.split('/').map(encodeURIComponent).join('/')}` : `/m/${encodeURIComponent(mount.id)}`;
     router.get(target, {}, { preserveState: false });
   }
 </script>
 
 <svelte:head>
-  <title>{searchQuery ? `Search · ${mount.name}` : `${mount.name} · File browser`}</title>
-  <meta name="description" content="Browse and manage files securely." />
+  <title>{searchQuery ? `${text['files.searchResults']} · ${mount.name}` : `${mount.name} · ${text['app.name']}`}</title>
+  <meta name="description" content={text['files.description']} />
 </svelte:head>
 
 <div class="app-shell">
@@ -301,40 +306,40 @@
   <main class="workspace">
     <div class="workspace-heading">
       <div>
-        <p class="eyebrow">Your workspace</p>
-        <h1>{searchQuery ? 'Search results' : mount.name}</h1>
-        <p class="workspace-description">{searchQuery ? `Showing matches for “${searchQuery}”` : 'Keep your files organized and close at hand.'}</p>
+        <p class="eyebrow">{text['files.workspace']}</p>
+        <h1>{searchQuery ? text['files.searchResults'] : mount.name}</h1>
+        <p class="workspace-description">{searchQuery ? text['files.showingMatches'].replace('{query}', searchQuery) : text['files.description']}</p>
       </div>
-      <span class="mount-badge"><span class="mount-dot" aria-hidden="true"></span>Private mount</span>
+      <span class="mount-badge"><span class="mount-dot" aria-hidden="true"></span>{text['files.privateMount']}</span>
     </div>
 
-    <FileToolbar {breadcrumbs} itemCount={displayedEntries.length} canCreate={(permissions.canCreate ?? permissions.canWrite) && !searchQuery} onAction={(action) => handleAction(action)} />
+    <FileToolbar {breadcrumbs} {mount} {mounts} itemCount={displayedEntries.length} canCreate={(permissions.canCreate ?? permissions.canWrite) && !searchQuery} onAction={(action) => handleAction(action)} />
     {#if bulkError}<p class="bulk-error" role="alert">{bulkError}</p>{/if}
     {#if uploadStatus}<p class="field-help" role="status" aria-live="polite">{uploadStatus}</p>{/if}
-    <FileTable entries={displayedEntries} {permissions} {bulkWorking} onAction={(action, entry) => handleAction(action, entry)} onBulkAction={handleBulkAction} onDropFiles={handleDroppedFiles} />
-    {#if hasMore}<div class="load-more-wrap"><button type="button" class="button button-secondary" onclick={loadMore} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more'}</button></div>{/if}
-    <footer class="workspace-footer"><span>{displayedEntries.length} {displayedEntries.length === 1 ? 'item' : 'items'} loaded here</span></footer>
+    <FileTable entries={displayedEntries} mount={mount.id} {permissions} {bulkWorking} onAction={(action, entry) => handleAction(action, entry)} onBulkAction={handleBulkAction} onDropFiles={handleDroppedFiles} />
+    {#if hasMore}<div class="load-more-wrap"><button type="button" class="button button-secondary" onclick={loadMore} disabled={loadingMore}>{loadingMore ? text['files.loading'] : text['files.loadMore']}</button></div>{/if}
+    <footer class="workspace-footer"><span>{(displayedEntries.length === 1 ? text['files.itemLoaded'] : text['files.itemsLoaded']).replace('{count}', String(displayedEntries.length))}</span></footer>
   </main>
 
   {#if dialog}
     {#key `${dialog.mode}:${dialog.target?.path ?? path}`}
-      <ActionDialog mode={dialog.mode} currentPath={path} target={dialog.target} initialFiles={pendingFiles} onClose={() => { dialog = null; pendingFiles = []; }} />
+      <ActionDialog mount={mount.id} mode={dialog.mode} currentPath={path} target={dialog.target} initialFiles={pendingFiles} onClose={() => { dialog = null; pendingFiles = []; }} />
     {/key}
   {/if}
   {#if previewEntry}
-    <PreviewDialog entry={previewEntry} onClose={() => { previewEntry = null; }} />
+    <PreviewDialog mount={mount.id} entry={previewEntry} onClose={() => { previewEntry = null; }} />
   {/if}
   {#if transfer}
-    <BulkTransferDialog mode={transfer.mode} paths={transfer.paths} onClose={() => { transfer = null; }} onSuccess={finishTransfer} onPartial={() => router.reload()} />
+    <BulkTransferDialog mount={mount.id} mode={transfer.mode} paths={transfer.paths} onClose={() => { transfer = null; }} onSuccess={finishTransfer} onPartial={() => router.reload()} />
   {/if}
   {#if editorEntry}
-    <FileEditor entry={editorEntry} onClose={() => { editorEntry = null; }} />
+    <FileEditor mount={mount.id} entry={editorEntry} onClose={() => { editorEntry = null; }} />
   {/if}
   {#if extractEntry}
-    <ExtractDialog entry={extractEntry} onClose={() => { extractEntry = null; }} />
+    <ExtractDialog mount={mount.id} entry={extractEntry} onClose={() => { extractEntry = null; }} />
   {/if}
   {#if checksumEntry}
-    <ChecksumDialog entry={checksumEntry} onClose={() => { checksumEntry = null; }} />
+    <ChecksumDialog mount={mount.id} entry={checksumEntry} onClose={() => { checksumEntry = null; }} />
   {/if}
 
 </div>

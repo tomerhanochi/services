@@ -7,12 +7,7 @@ use laravel::{
     storage,
 };
 use serde::Serialize;
-use std::{
-    cmp::Ordering,
-    collections::BinaryHeap,
-    path::PathBuf,
-    sync::{OnceLock, RwLock},
-};
+use std::{cmp::Ordering, collections::BinaryHeap};
 
 use crate::{models::User, policies};
 
@@ -22,36 +17,25 @@ mod paths;
 pub(crate) use paths::checked_path;
 use paths::parent_path;
 
-const MOUNT: &str = "Files";
-
-static FILE_ROOT: OnceLock<RwLock<PathBuf>> = OnceLock::new();
-
-pub(crate) fn configure_root(root: String) {
-    let root = PathBuf::from(root);
-    let root = if root.is_absolute() {
-        root
-    } else {
-        std::env::current_dir().unwrap_or_default().join(root)
-    };
-    let lock = FILE_ROOT.get_or_init(|| RwLock::new(root.clone()));
-    if let Ok(mut configured) = lock.write() {
-        *configured = root;
-    }
-}
-
-pub(crate) async fn reject_symlink_path(path: &str) -> laravel::Result<()> {
-    if path_has_symlink(path).await? {
+pub(crate) async fn reject_symlink_path(mount: &str, path: &str) -> laravel::Result<()> {
+    if path_has_symlink(mount, path).await? {
         return Err(laravel::abort(404));
     }
     Ok(())
 }
 
-pub(crate) async fn path_has_symlink(path: &str) -> laravel::Result<bool> {
+pub(crate) async fn path_has_symlink(mount: &str, path: &str) -> laravel::Result<bool> {
     let path = checked_path(path)?;
-    let root = FILE_ROOT
-        .get()
-        .and_then(|root| root.read().ok().map(|root| root.clone()))
-        .ok_or_else(|| laravel::abort(500))?;
+    let root = crate::gitops::config()
+        .mounts
+        .get(mount)
+        .map(|mount| mount.path.clone())
+        .ok_or_else(|| laravel::abort(404))?;
+    let root = if root.is_absolute() {
+        root
+    } else {
+        std::env::current_dir().unwrap_or_default().join(root)
+    };
     laravel::task::spawn_blocking(move || -> laravel::Result<bool> {
         std::fs::create_dir_all(&root).map_err(|_| laravel::abort(500))?;
         contains_symlink(&root, &path).map_err(|_| laravel::abort(500))
@@ -92,14 +76,13 @@ fn path_scope_rejects_internal_symlink_escapes() {
 
 #[derive(Serialize)]
 struct Mount {
-    name: &'static str,
+    id: String,
+    name: String,
 }
 
 #[derive(Serialize)]
 struct PageUser {
     name: String,
-    #[serde(rename = "isAdmin")]
-    is_admin: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -146,6 +129,7 @@ struct DirectoryPage {
 
 #[laravel::query]
 struct SearchQuery {
+    mount: Option<String>,
     q: Option<String>,
     cursor: Option<String>,
     limit: Option<usize>,
@@ -188,9 +172,10 @@ impl PartialOrd for RankedEntry {
 
 pub fn routes(route: &mut laravel::routing::Router) {
     route.get("/", index);
-    route.get("/files/{*path}", browse);
-    route.get("/download/{*path}", download);
-    route.get("/preview/{*path}", preview);
+    route.get("/m/{mount}", browse_mount);
+    route.get("/m/{mount}/{*path}", browse);
+    route.get("/download/{mount}/{*path}", download);
+    route.get("/preview/{mount}/{*path}", preview);
     route.get("/search", search);
     route.post("/archive", archive::download_archive);
     route.post("/extract", archive::extract_archive);
@@ -202,18 +187,18 @@ pub fn routes(route: &mut laravel::routing::Router) {
     route.post("/files/move", operations::move_path);
     route.post("/files/copy", operations::copy_path);
     route.post("/files/edit", operations::edit_text);
-    route.delete("/files/{*path}", operations::delete_path);
+    route.delete("/m/{mount}/{*path}", operations::delete_path);
 }
 
-async fn permissions(user: &Authenticated<User>) -> laravel::Result<Permissions> {
+async fn permissions(user: &Authenticated<User>, mount: &str) -> laravel::Result<Permissions> {
     Ok(Permissions {
         can_browse: true,
-        can_download: policies::can_download(user).await?,
-        can_write: policies::can_write(user).await?,
-        can_create: policies::can_create(user).await?,
-        can_rename: policies::can_rename(user).await?,
-        can_modify: policies::can_modify(user).await?,
-        can_delete: policies::can_delete(user).await?,
+        can_download: policies::can_download(user, mount).await?,
+        can_write: policies::can_write(user, mount).await?,
+        can_create: policies::can_create(user, mount).await?,
+        can_rename: policies::can_rename(user, mount).await?,
+        can_modify: policies::can_modify(user, mount).await?,
+        can_delete: policies::can_delete(user, mount).await?,
     })
 }
 
@@ -401,11 +386,37 @@ pub(crate) async fn index(
     user: Authenticated<User>,
     inertia: Inertia,
 ) -> laravel::Result<Page> {
-    policies::authorize_browse(&user).await?;
-    let path = policies::mount_path_prefix(&user).await?;
-    let access = permissions(&user).await?;
+    let mounts = policies::accessible_mounts(&user).await?;
+    let mount = mounts.first().cloned().ok_or_else(|| laravel::abort(404))?;
+    let path = policies::mount_path_prefix(&user, &mount).await?;
+    let access = permissions(&user, &mount).await?;
     render_directory(
         inertia,
+        &mount,
+        mounts,
+        &path,
+        user.0,
+        access,
+        query.cursor.as_deref(),
+        query.limit,
+    )
+    .await
+}
+
+async fn browse_mount(
+    laravel::routing::Params(mount): laravel::routing::Params<String>,
+    Query(query): Query<ListQuery>,
+    user: Authenticated<User>,
+    inertia: Inertia,
+) -> laravel::Result<Page> {
+    let path = policies::mount_path_prefix(&user, &mount).await?;
+    policies::authorize_browse_path(&user, &mount, &path).await?;
+    let access = permissions(&user, &mount).await?;
+    let mounts = policies::accessible_mounts(&user).await?;
+    render_directory(
+        inertia,
+        &mount,
+        mounts,
         &path,
         user.0,
         access,
@@ -416,16 +427,19 @@ pub(crate) async fn index(
 }
 
 async fn browse(
-    laravel::routing::Params(path): laravel::routing::Params<String>,
+    laravel::routing::Params((mount, path)): laravel::routing::Params<(String, String)>,
     Query(query): Query<ListQuery>,
     user: Authenticated<User>,
     inertia: Inertia,
 ) -> laravel::Result<Page> {
     let path = checked_path(&path)?;
-    policies::authorize_browse_path(&user, &path).await?;
-    let access = permissions(&user).await?;
+    policies::authorize_browse_path(&user, &mount, &path).await?;
+    let access = permissions(&user, &mount).await?;
+    let mounts = policies::accessible_mounts(&user).await?;
     render_directory(
         inertia,
+        &mount,
+        mounts,
         &path,
         user.0,
         access,
@@ -436,21 +450,21 @@ async fn browse(
 }
 
 async fn download(
-    laravel::routing::Params(path): laravel::routing::Params<String>,
+    laravel::routing::Params((mount, path)): laravel::routing::Params<(String, String)>,
     user: Authenticated<User>,
 ) -> laravel::Result<impl IntoResponse> {
     let path = checked_path(&path)?;
-    policies::authorize_download_path(&user, &path).await?;
-    storage::disk("files")?.download(&path)
+    policies::authorize_download_path(&user, &mount, &path).await?;
+    storage::disk(&mount)?.download(&path)
 }
 
 async fn preview(
-    laravel::routing::Params(path): laravel::routing::Params<String>,
+    laravel::routing::Params((mount, path)): laravel::routing::Params<(String, String)>,
     user: Authenticated<User>,
 ) -> laravel::Result<impl IntoResponse> {
     let path = checked_path(&path)?;
-    policies::authorize_download_path(&user, &path).await?;
-    storage::disk("files")?.response(&path)
+    policies::authorize_download_path(&user, &mount, &path).await?;
+    storage::disk(&mount)?.response(&path)
 }
 
 async fn search(
@@ -458,13 +472,14 @@ async fn search(
     user: Authenticated<User>,
     inertia: Inertia,
 ) -> laravel::Result<Page> {
-    policies::authorize_browse(&user).await?;
+    let mount = query.mount.clone().ok_or_else(|| laravel::abort(404))?;
+    policies::authorize_browse_path(&user, &mount, "").await?;
     let term = query.q.unwrap_or_default().trim().to_lowercase();
     if term.is_empty() {
         return Err(laravel::abort(422));
     }
-    let disk = storage::disk("files")?;
-    let prefix = policies::mount_path_prefix(&user).await?;
+    let disk = storage::disk(&mount)?;
+    let prefix = policies::mount_path_prefix(&user, &mount).await?;
     let cursor = parse_cursor(query.cursor.as_deref())?;
     let size = page_size(query.limit);
     let mut files = disk.all_files(&prefix);
@@ -472,7 +487,9 @@ async fn search(
     while let Some(item) = files.next().await {
         let path = item?;
         let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-        if !matches_search(&path, &name, &prefix, &term) {
+        if reject_symlink_path(&mount, &path).await.is_err()
+            || !matches_search(&path, &name, &prefix, &term)
+        {
             continue;
         }
         keep_page_candidate(
@@ -489,16 +506,17 @@ async fn search(
         );
     }
     let (mut rows, next_cursor, has_more) = take_page(heap, size);
-    hydrate_file_metadata(&disk, &mut rows).await?;
-    let permissions = permissions(&user).await?;
+    hydrate_file_metadata(&disk, &mount, &mut rows).await?;
+    let permissions = permissions(&user, &mount).await?;
     Ok(inertia.render(
         "Files/Index",
         props! {
-            "mount" => Mount { name: MOUNT },
+            "mount" => Mount { id: mount.clone(), name: mount.clone() },
+            "mounts" => policies::accessible_mounts(&user).await?,
             "path" => "",
             "entries" => rows,
-            "breadcrumbs" => vec![Breadcrumb { label: "Search".into(), path: "/".into() }],
-            "user" => Some(PageUser { name: user.name.clone(), is_admin: user.is_admin }),
+            "breadcrumbs" => vec![Breadcrumb { label: "Search".into(), path: super::files::paths::browse_url(&mount, "") }],
+            "user" => Some(PageUser { name: user.name.clone() }),
             "permissions" => permissions,
             "searchQuery" => term,
             "nextCursor" => next_cursor,
@@ -509,34 +527,38 @@ async fn search(
 
 async fn render_directory(
     inertia: Inertia,
+    mount: &str,
+    mounts: Vec<String>,
     requested: &str,
     user: User,
     permissions: Permissions,
     cursor: Option<&str>,
     limit: Option<usize>,
 ) -> laravel::Result<Page> {
-    let page = list_directory(requested, cursor, page_size(limit)).await?;
+    let page = list_directory(mount, requested, cursor, page_size(limit)).await?;
     Ok(inertia.render(
         "Files/Index",
         props! {
-            "mount" => Mount { name: MOUNT },
+            "mount" => Mount { id: mount.to_owned(), name: mount.to_owned() },
+            "mounts" => mounts,
             "path" => page.path,
             "entries" => page.entries,
             "breadcrumbs" => page.breadcrumbs,
             "nextCursor" => page.next_cursor,
             "hasMore" => page.has_more,
-            "user" => Some(PageUser { name: user.name, is_admin: user.is_admin }),
+            "user" => Some(PageUser { name: user.name }),
             "permissions" => permissions,
         },
     ))
 }
 
 async fn list_directory(
+    mount: &str,
     requested: &str,
     cursor: Option<&str>,
     size: usize,
 ) -> laravel::Result<DirectoryPage> {
-    let disk = storage::disk("files")?;
+    let disk = storage::disk(mount)?;
     let cursor = parse_cursor(cursor)?;
     let mut heap = BinaryHeap::with_capacity(size + 1);
     let mut directories = disk.directories(requested);
@@ -574,11 +596,11 @@ async fn list_directory(
         );
     }
     let (mut rows, next_cursor, has_more) = take_page(heap, size);
-    hydrate_file_metadata(&disk, &mut rows).await?;
+    hydrate_file_metadata(&disk, mount, &mut rows).await?;
 
     let mut breadcrumbs = vec![Breadcrumb {
-        label: MOUNT.into(),
-        path: "/".into(),
+        label: mount.into(),
+        path: super::files::paths::browse_url(mount, ""),
     }];
     let mut current = String::new();
     for component in requested.split('/').filter(|part| !part.is_empty()) {
@@ -589,7 +611,7 @@ async fn list_directory(
         };
         breadcrumbs.push(Breadcrumb {
             label: component.to_owned(),
-            path: format!("/files/{current}"),
+            path: super::files::paths::browse_url(mount, &current),
         });
     }
     Ok(DirectoryPage {
@@ -603,10 +625,11 @@ async fn list_directory(
 
 async fn hydrate_file_metadata(
     disk: &laravel::storage::Disk,
+    mount: &str,
     entries: &mut [Entry],
 ) -> laravel::Result<()> {
     for entry in entries.iter_mut().filter(|entry| entry.kind == "file") {
-        reject_symlink_path(&entry.path).await?;
+        reject_symlink_path(mount, &entry.path).await?;
         let metadata = disk.metadata(&entry.path).await?;
         entry.size = Some(metadata.size);
         entry.modified_at = metadata

@@ -11,7 +11,7 @@ pub struct FileChecksum {
 }
 
 pub async fn show(
-    laravel::routing::Params(path): laravel::routing::Params<String>,
+    laravel::routing::Params((mount, path)): laravel::routing::Params<(String, String)>,
     user: Authenticated<User>,
 ) -> laravel::Result<Json<FileChecksum>> {
     let path = files::checked_path(&path)?;
@@ -21,9 +21,9 @@ pub async fn show(
 
     // This checks the download grant, the user’s mount prefix, and every path
     // component for symlinks before opening any bytes.
-    policies::authorize_download_path(&user, &path).await?;
+    policies::authorize_download_path(&user, &mount, &path).await?;
 
-    let mut read = storage::disk("files")?.read_stream(&path).await?;
+    let mut read = storage::disk(&mount)?.read_stream(&path).await?;
     let mut hasher = Sha256::new();
     let mut bytes = 0u64;
     while let Some(chunk) = read.stream.next().await {
